@@ -16,12 +16,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_DEFAULT_ERROR_MODE, CREATE_NEW_PROCESS_GROUP,
-    CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetProcessId, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, STARTF_USESHOWWINDOW,
-    STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_DEFAULT_ERROR_MODE, CREATE_NEW_CONSOLE,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetProcessId, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+    PROCESS_CREATE_PROCESS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, STARTF_USESHOWWINDOW, STARTUPINFOEXW, STARTUPINFOW,
+    UpdateProcThreadAttribute,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
@@ -330,7 +331,7 @@ pub fn extract_windows_exe(raw: &str) -> Option<String> {
 #[derive(Debug, Default)]
 struct ParsedLnkInfo {
     candidates: Vec<String>,
-    has_working_dir_or_args: bool,
+    keep_shortcut: bool,
 }
 
 fn parse_windows_lnk_info(bytes: &[u8], lnk_dir: Option<&Path>) -> ParsedLnkInfo {
@@ -343,6 +344,8 @@ fn parse_windows_lnk_info(bytes: &[u8], lnk_dir: Option<&Path>) -> ParsedLnkInfo
     const HAS_ARGUMENTS: u32 = 0x20;
     const HAS_ICON_LOCATION: u32 = 0x40;
     const IS_UNICODE: u32 = 0x80;
+    const FORCE_NO_LINK_INFO: u32 = 0x100;
+    const RUN_AS_USER: u32 = 0x2000;
     const ENV_VAR_BLOCK_SIG: u32 = 0xA000_0001;
 
     if bytes.len() < 76 || read_u32_le(bytes, 0) != Some(LNK_HEADER_SIZE) {
@@ -352,8 +355,12 @@ fn parse_windows_lnk_info(bytes: &[u8], lnk_dir: Option<&Path>) -> ParsedLnkInfo
         return ParsedLnkInfo::default();
     };
     let is_unicode = (flags & IS_UNICODE) != 0;
+    let force_no_link_info = (flags & FORCE_NO_LINK_INFO) != 0;
     let mut pos = 76usize;
-    let mut info = ParsedLnkInfo::default();
+    let mut info = ParsedLnkInfo {
+        candidates: Vec::new(),
+        keep_shortcut: (flags & RUN_AS_USER) != 0,
+    };
     let mut push_candidate = |cand: String| {
         let trimmed = cand.trim();
         if !trimmed.is_empty()
@@ -393,7 +400,7 @@ fn parse_windows_lnk_info(bytes: &[u8], lnk_dir: Option<&Path>) -> ParsedLnkInfo
         if li_size >= 28 && li_end <= bytes.len() {
             let li_hdr_size = read_u32_le(bytes, pos + 4).unwrap_or(0);
             let li_flags = read_u32_le(bytes, pos + 8).unwrap_or(0);
-            if (li_flags & 0x01) != 0 {
+            if !force_no_link_info && (li_flags & 0x01) != 0 {
                 if li_hdr_size >= 0x24
                     && li_size >= 36
                     && let Some(u_base_off) = read_u32_le(bytes, pos + 28).map(|n| n as usize)
@@ -475,7 +482,7 @@ fn parse_windows_lnk_info(bytes: &[u8], lnk_dir: Option<&Path>) -> ParsedLnkInfo
                 if bit == HAS_RELATIVE_PATH {
                     rel_path = Some(trimmed.to_owned());
                 } else {
-                    info.has_working_dir_or_args = true;
+                    info.keep_shortcut = true;
                 }
             }
         }
@@ -532,7 +539,7 @@ fn resolve_windows_lnk_with_meta(lnk_path: &Path) -> Option<(String, bool)> {
         };
         let path = Path::new(&exe);
         if path.is_absolute() && path.is_file() {
-            return Some((exe, info.has_working_dir_or_args));
+            return Some((exe, info.keep_shortcut));
         }
     }
     None
@@ -888,7 +895,7 @@ fn spawn_detached_exe(
             | if suppress_console {
                 CREATE_NO_WINDOW
             } else {
-                0
+                CREATE_NEW_CONSOLE
             }
             | if breakaway {
                 CREATE_BREAKAWAY_FROM_JOB
@@ -1281,6 +1288,11 @@ pub fn launch_via_start_menu(app_name: &str, timeout_ms: u32) -> Result<LaunchAp
         .into_iter()
         .map(|w| w.window_id)
         .collect();
+    if is_start_search_shell_foreground() {
+        return Err(
+            "Start Menu or Search shell is already foreground; close it before launching".into(),
+        );
+    }
 
     send_vk_tap(VK_LWIN)?;
     if !wait_for_start_shell_foreground(Duration::from_millis(1_500)) {
