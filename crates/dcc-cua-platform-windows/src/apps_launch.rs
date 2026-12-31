@@ -1208,7 +1208,6 @@ fn is_windows_shell_chrome(app_name: &str) -> bool {
             | "startmenuexperiencehost"
             | "shellexperiencehost"
             | "textinputhost"
-            | "applicationframehost"
             | "explorer"
     )
 }
@@ -1334,13 +1333,20 @@ pub fn launch_via_start_menu(app_name: &str, timeout_ms: u32) -> Result<LaunchAp
             {
                 continue;
             }
-            let app_compact: String = w
+            let is_app_frame = w
                 .app_name
                 .trim_end_matches(".exe")
-                .to_ascii_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric())
-                .collect();
+                .eq_ignore_ascii_case("applicationframehost");
+            let app_compact: String = if is_app_frame {
+                String::new()
+            } else {
+                w.app_name
+                    .trim_end_matches(".exe")
+                    .to_ascii_lowercase()
+                    .chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .collect()
+            };
             let title_lower = w.title.to_ascii_lowercase();
             let matched = (!query_compact.is_empty()
                 && !app_compact.is_empty()
