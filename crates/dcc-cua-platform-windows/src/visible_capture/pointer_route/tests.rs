@@ -328,3 +328,61 @@ fn live_composited_overlay_point_and_drag_preflight() {
     assert!(!hit.unwrap().1.visible);
     drop(cover);
 }
+
+#[rstest]
+fn capture_matches_target_tree_accepts_null_child_and_root() {
+    let null = std::ptr::null_mut();
+    let root = 0x1000usize as HWND;
+    let child = 0x2000usize as HWND;
+    let foreign = 0x3000usize as HWND;
+    assert!(capture_matches_target_tree(null, child, root));
+    assert!(capture_matches_target_tree(child, child, root));
+    assert!(capture_matches_target_tree(root, child, root));
+    assert!(!capture_matches_target_tree(foreign, child, root));
+}
+
+#[rstest]
+fn verified_composition_cache_hits_unchanged_and_misses_on_stack_or_point_change() {
+    let now = std::time::Instant::now();
+    let target = ExactWindowPixelEvidence {
+        process_id: 100,
+        window_handle: 200,
+        bounds: [0, 0, 800, 600],
+        visible_bounds: [0, 0, 800, 600],
+        dpi: 96,
+        visible: true,
+        minimized: false,
+        unobscured: false,
+        visibility_failure: None,
+        instance: crate::visible_capture::ExactWindowPixelInstanceEvidence {
+            process_creation_time_100ns: 12345,
+            window_thread_id: 7,
+            window_class_hash: 99,
+            owner_window_handle: 0,
+        },
+    };
+    let covering = vec![(9001, [0, 0, 1920, 1080])];
+    let proof = VerifiedComposition {
+        target_hwnd: 200,
+        target_instance: target.instance,
+        target_visible_bounds: target.visible_bounds,
+        covering_roots: covering.clone(),
+        verified_points: vec![(100, 100), (200, 150)],
+        verified_at: now,
+    };
+
+    assert!(proof.matches(&target, (100, 100), &covering, now));
+    assert!(proof.matches(&target, (200, 150), &covering, now));
+    // Unverified point must miss
+    assert!(!proof.matches(&target, (300, 150), &covering, now));
+    // New or moved covering root must miss immediately
+    let changed_stack = vec![(9001, [0, 0, 1920, 1080]), (9002, [50, 50, 200, 200])];
+    assert!(!proof.matches(&target, (100, 100), &changed_stack, now));
+    // Expired TTL must miss
+    assert!(!proof.matches(
+        &target,
+        (100, 100),
+        &covering,
+        now + COMPOSITION_CACHE_TTL + std::time::Duration::from_millis(1)
+    ));
+}

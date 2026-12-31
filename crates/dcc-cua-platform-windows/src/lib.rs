@@ -7,6 +7,8 @@
 #[cfg(windows)]
 mod activation_probe;
 #[cfg(windows)]
+pub mod apps_launch;
+#[cfg(windows)]
 mod attached_focus;
 mod capture_geometry;
 #[cfg(windows)]
@@ -33,6 +35,8 @@ mod input;
 mod native_capture_popup;
 #[cfg(windows)]
 mod native_menu_dismiss;
+#[cfg(windows)]
+pub mod native_session;
 #[cfg(any(windows, test))]
 mod occlusion;
 #[cfg(windows)]
@@ -50,6 +54,7 @@ mod queued_activation;
 mod related_popups;
 #[cfg(any(windows, test))]
 mod snapshot;
+pub mod trajectory;
 pub mod unicode_input;
 
 #[cfg(windows)]
@@ -169,9 +174,20 @@ pub fn desktop_state() -> WindowsDesktopState {
     }
 }
 #[cfg(windows)]
+pub use apps_launch::{
+    InstalledAppInfo, InstalledAppsCatalog, LaunchAppRequest, LaunchAppResult,
+    NativeRuntimeCapabilities, WaitForWindowQuery, launch_app, list_installed_apps,
+    probe_runtime_capabilities, wait_for_window,
+};
+#[cfg(windows)]
 pub use hardware_encoders::{
     HardwareEncoderInfo, HardwareEncoderInventory, HardwareEncoderVendor, HardwareVideoCodec,
     enumerate_hardware_encoders,
+};
+#[cfg(windows)]
+pub use native_session::{
+    CoordinateSpace, NativeAction, NativeActionResult, NativeCapturedFrame, NativeSession,
+    NativeSessionConfig, NativeSessionError, NativeWindowInfo, list_visible_windows,
 };
 pub use related_popups::{
     RelatedPopupCandidate, RelatedPopupSnapshotRegion, compute_clamped_union_bounds,
@@ -179,6 +195,13 @@ pub use related_popups::{
 };
 #[cfg(windows)]
 pub use related_popups::{capture_visible_window_with_related_popups, enumerate_related_popups};
+#[cfg(windows)]
+pub use trajectory::HighResSleeper;
+pub use trajectory::{
+    KeyboardCadence, PointerPacing, ScheduledPoint, TrajectoryEvent, TrajectoryPhase,
+    critically_damped_ease, effective_flight_distance, flight_duration_ms, interpolate_drag_eased,
+    interpolate_stroke_hermite, sample_approach_flight,
+};
 #[cfg(windows)]
 pub use unicode_input::send_windows_unicode_text;
 pub use unicode_input::{

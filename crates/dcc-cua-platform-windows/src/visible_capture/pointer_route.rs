@@ -304,12 +304,64 @@ unsafe fn foreground_queue_belongs_to_target(target_pid: u32, hwnd: HWND) -> Opt
     Some(gui)
 }
 
-/// Per input transaction. Retain the live browser identity and a reusable
-/// graphics device, never a visibility decision or a frame between mutations.
+const COMPOSITION_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(Clone, PartialEq, Eq)]
+struct VerifiedComposition {
+    target_hwnd: u64,
+    target_instance: crate::visible_capture::ExactWindowPixelInstanceEvidence,
+    target_visible_bounds: [i32; 4],
+    covering_roots: Vec<(u64, [i32; 4])>,
+    verified_points: Vec<(i32, i32)>,
+    verified_at: std::time::Instant,
+}
+
+impl VerifiedComposition {
+    fn matches(
+        &self,
+        target: &ExactWindowPixelEvidence,
+        point: (i32, i32),
+        covering_roots: &[(u64, [i32; 4])],
+        now: std::time::Instant,
+    ) -> bool {
+        now.saturating_duration_since(self.verified_at) <= COMPOSITION_CACHE_TTL
+            && self.target_hwnd == target.window_handle
+            && self.target_instance == target.instance
+            && self.target_visible_bounds == target.visible_bounds
+            && self.covering_roots.as_slice() == covering_roots
+            && self.verified_points.contains(&point)
+    }
+}
+
+fn covering_roots_above(
+    target_hwnd: u64,
+    target_bounds: [i32; 4],
+    roots: &CompositedRoots,
+) -> Vec<(u64, [i32; 4])> {
+    let mut covering = Vec::new();
+    for &(id, bounds, visible) in roots {
+        if id == target_hwnd {
+            break;
+        }
+        if visible && rects_overlap(bounds, target_bounds) {
+            covering.push((id, bounds));
+        }
+    }
+    covering
+}
+
+fn capture_matches_target_tree(capture: HWND, current: HWND, target_root: HWND) -> bool {
+    capture.is_null() || capture == current || capture == target_root
+}
+
+/// Per input transaction. Retain the live browser identity, a reusable
+/// graphics device, and a transaction-scoped passive-overlay composition proof
+/// keyed to the exact covering root stack and preflighted points.
 #[derive(Default)]
 pub(crate) struct PointerContext {
     browser: Option<webview::BrowserChild>,
     device: Option<crate::SnapshotDevice>,
+    verified_composition: Option<VerifiedComposition>,
 }
 
 impl PointerContext {
@@ -407,7 +459,24 @@ impl Route<'_> {
             return Err(refusal);
         }
         if compare && !self.compared {
-            composition::verify(target, roots, self.points, &mut self.context.device)?;
+            let now = std::time::Instant::now();
+            let covering = covering_roots_above(target.window_handle, target.visible_bounds, roots);
+            let cached = self
+                .context
+                .verified_composition
+                .as_ref()
+                .is_some_and(|proof| proof.matches(target, point, &covering, now));
+            if !cached {
+                composition::verify(target, roots, self.points, &mut self.context.device)?;
+                self.context.verified_composition = Some(VerifiedComposition {
+                    target_hwnd: target.window_handle,
+                    target_instance: target.instance,
+                    target_visible_bounds: target.visible_bounds,
+                    covering_roots: covering,
+                    verified_points: self.points.to_vec(),
+                    verified_at: now,
+                });
+            }
             self.compared = true;
         }
         let hwnd = target.window_handle as usize as HWND;
@@ -446,7 +515,7 @@ impl Route<'_> {
             });
             let mut pid = 0;
             (!current.is_null()
-                && (gui.hwndCapture.is_null() || gui.hwndCapture == current)
+                && capture_matches_target_tree(gui.hwndCapture, current, hwnd)
                 && Some(current as usize as u64) == hit.hit_window_handle
                 && GetWindowThreadProcessId(current, &mut pid) != 0
                 && Some(pid) == hit.hit_process_id

@@ -75,10 +75,11 @@ fn abi_version_and_compatibility_contract() {
         std::mem::size_of::<DccCuaAbiVersion>()
     );
     assert_eq!(version.major, 1);
-    assert_eq!(version.minor, 1);
+    assert_eq!(version.minor, 2);
     assert!(dcc_cua_abi_is_compatible_v1(1, 0));
     assert!(dcc_cua_abi_is_compatible_v1(1, 1));
-    assert!(!dcc_cua_abi_is_compatible_v1(1, 2));
+    assert!(dcc_cua_abi_is_compatible_v1(1, 2));
+    assert!(!dcc_cua_abi_is_compatible_v1(1, 3));
     assert!(!dcc_cua_abi_is_compatible_v1(2, 0));
 }
 

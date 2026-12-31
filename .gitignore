@@ -7,3 +7,9 @@
 *.jpeg
 __pycache__/
 *.pyc
+
+# Local-only research & internal analysis notes
+MARKING_RESEARCH.md
+*_RESEARCH.md
+*_rea_*.md
+docs/*research*.md

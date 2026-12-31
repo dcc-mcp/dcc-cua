@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Version file for dcc-cua-sdk CMake package.
 
-set(PACKAGE_VERSION "1.1.0")
+set(PACKAGE_VERSION "1.2.0")
 
 if(NOT PACKAGE_FIND_VERSION)
   set(PACKAGE_VERSION_COMPATIBLE TRUE)
