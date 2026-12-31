@@ -431,7 +431,7 @@ pub(super) async fn confirm_resume_for_client(
         {
             Ok(_) => return true,
             Err(HostClientError::Remote { code, message, .. })
-                if code == "invalid_action"
+                if code == "invalid_request"
                     && message.contains("stop the active session before resuming") =>
             {
                 // Target was already foreground so focus_exact_window did not
@@ -503,7 +503,7 @@ pub(super) async fn confirm_resume_after_runner_focus(
         {
             Ok(_) => return,
             Err(HostClientError::Remote { code, message, .. })
-                if code == "invalid_action"
+                if code == "invalid_request"
                     && message.contains("stop the active session before resuming") =>
             {
                 // Target was already foreground so focus_exact_window did not
