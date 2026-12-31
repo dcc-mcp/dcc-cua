@@ -346,6 +346,7 @@ fn parse_windows_lnk_info(bytes: &[u8], lnk_dir: Option<&Path>) -> ParsedLnkInfo
     const IS_UNICODE: u32 = 0x80;
     const FORCE_NO_LINK_INFO: u32 = 0x100;
     const RUN_AS_USER: u32 = 0x2000;
+    const DISABLE_LINK_PATH_TRACKING: u32 = 0x0010_0000;
     const ENV_VAR_BLOCK_SIG: u32 = 0xA000_0001;
 
     if bytes.len() < 76 || read_u32_le(bytes, 0) != Some(LNK_HEADER_SIZE) {
@@ -356,6 +357,7 @@ fn parse_windows_lnk_info(bytes: &[u8], lnk_dir: Option<&Path>) -> ParsedLnkInfo
     };
     let is_unicode = (flags & IS_UNICODE) != 0;
     let force_no_link_info = (flags & FORCE_NO_LINK_INFO) != 0;
+    let disable_link_path_tracking = (flags & DISABLE_LINK_PATH_TRACKING) != 0;
     let mut pos = 76usize;
     let mut info = ParsedLnkInfo {
         candidates: Vec::new(),
@@ -499,7 +501,10 @@ fn parse_windows_lnk_info(bytes: &[u8], lnk_dir: Option<&Path>) -> ParsedLnkInfo
         if blk_end > bytes.len() {
             break;
         }
-        if blk_size >= 788 && read_u32_le(bytes, pos + 4) == Some(ENV_VAR_BLOCK_SIG) {
+        if !disable_link_path_tracking
+            && blk_size >= 788
+            && read_u32_le(bytes, pos + 4) == Some(ENV_VAR_BLOCK_SIG)
+        {
             if let Some(u_target) = read_utf16_nul(bytes, pos + 268, blk_end) {
                 push_candidate(expand_windows_env_vars(&u_target));
             }
@@ -865,11 +870,6 @@ fn spawn_detached_exe(
     }
     let mut cmd_w = wide_null(&cmd_line);
     let app_w = wide_null(exe_path);
-    let workdir_w = exe
-        .parent()
-        .and_then(Path::to_str)
-        .filter(|s| !s.is_empty())
-        .map(wide_null);
 
     // SAFETY: Win32 shell/process handle queries check null/zero before use and
     // close every acquired handle before returning.
@@ -945,7 +945,7 @@ fn spawn_detached_exe(
                                 0,
                                 base_flags | EXTENDED_STARTUPINFO_PRESENT,
                                 std::ptr::null(),
-                                workdir_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                                std::ptr::null(),
                                 &raw const si_ex.StartupInfo,
                                 &raw mut pi,
                             );
@@ -983,7 +983,7 @@ fn spawn_detached_exe(
                 0,
                 base_flags,
                 std::ptr::null(),
-                workdir_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                std::ptr::null(),
                 &raw const si,
                 &raw mut pi,
             );

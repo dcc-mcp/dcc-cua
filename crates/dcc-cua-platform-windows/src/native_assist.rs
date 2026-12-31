@@ -1,13 +1,15 @@
-//! In-process native Windows desktop helpers exposed through `dcc-cua-sdk`
-//! and `dcc_cua_sdk.dll` (zero sidecar process spawn):
+//! Native Windows desktop helpers exposed through `dcc-cua-sdk` and
+//! `dcc_cua_sdk.dll`:
 //!
-//! 1. [`open_url`] — strict `http://`/`https://` shell URL launcher (`ShellExecuteW`).
+//! 1. [`open_url`] — strict `http://`/`https://` shell URL launcher
+//!    (in-process `ShellExecuteW`).
 //! 2. [`snapshot_ui_elements`] — compact interactive Windows UI Automation (UIA)
 //!    element table (`#1..#N`) with virtual-desktop bounds, center points, and
-//!    strict password/credential redaction.
+//!    strict password/credential redaction (delegates to a per-call
+//!    `UiaSession`, which runs PowerShell under the hood).
 //! 3. [`capture_desktop_frame`] — fast primary-monitor BGRA desktop capture
-//!    compatible with `NativeCapturedFrame::encode_jpeg` (respecting
-//!    `WDA_EXCLUDEFROMCAPTURE` overlays such as GuideKit).
+//!    compatible with `NativeCapturedFrame::encode_jpeg` (in-process GDI,
+//!    respecting `WDA_EXCLUDEFROMCAPTURE` overlays such as GuideKit).
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -23,7 +25,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC, SRCCOPY, SelectObject,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -343,6 +345,9 @@ pub fn capture_desktop_frame() -> Result<NativeCapturedFrame, String> {
     let ok = unsafe { BitBlt(mem_dc, 0, 0, width, height, screen_dc, 0, 0, SRCCOPY) };
     let byte_len = (width as usize) * (height as usize) * 4;
     let bgra: Result<Vec<u8>, String> = if ok != 0 {
+        // Flush pending GDI commands before reading the DIB backing memory.
+        // SAFETY: Valid on the calling thread; ensures `BitBlt` pixels are committed.
+        let _ = unsafe { GdiFlush() };
         // SAFETY: `bits_ptr` points to a valid `width * height * 4` BGRA buffer owned by `dib`.
         let slice = unsafe { std::slice::from_raw_parts(bits_ptr as *const u8, byte_len) };
         let mut buf = slice.to_vec();
