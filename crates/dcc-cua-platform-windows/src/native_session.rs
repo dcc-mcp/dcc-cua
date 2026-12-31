@@ -716,17 +716,27 @@ impl NativeSession {
         }
 
         // Fast path 3: PrintWindow fallback for software/headless windows.
+        // `capture_print_window` sizes its bitmap from `GetWindowRect` (`pw.bounds`),
+        // so crop pixels to the DWM extended frame rectangle used by Window-space actions.
         let pw = capture_print_window(self.pid, self.hwnd)
             .map_err(|err| NativeSessionError::CaptureFailed(err.to_string()))?;
+        let (bgra, width, height, frame_bounds) =
+            if pw.bounds == bounds && pw.width as i32 == bounds[2] && pw.height as i32 == bounds[3]
+            {
+                (pw.bgra, pw.width, pw.height, bounds)
+            } else {
+                crop_bgra_to_bounds(&pw.bgra, pw.width, pw.height, pw.bounds, bounds)
+                    .unwrap_or((pw.bgra, pw.width, pw.height, pw.bounds))
+            };
         let frame = NativeCapturedFrame {
-            width: pw.width,
-            height: pw.height,
-            bounds,
+            width,
+            height,
+            bounds: frame_bounds,
             dpi,
             sequence: self.next_seq,
             capture_ms: started.elapsed().as_millis() as u64,
             reused_cached: false,
-            bgra: Arc::new(pw.bgra),
+            bgra: Arc::new(bgra),
         };
         self.next_seq += 1;
         self.last_frame = Some(frame.clone());
@@ -1137,6 +1147,7 @@ impl NativeSession {
                 return Err(self.abort_error());
             }
             self.abort_check()?;
+            self.check_point_unoccluded((wp.x, wp.y))?;
             sent += send_absolute_move_nocoalesce(wp.x, wp.y)?;
             emit(
                 sink,
@@ -1482,6 +1493,65 @@ fn validate_hwnd_owned(pid: u32, hwnd: u64) -> Result<(), NativeSessionError> {
         ));
     }
     Ok(())
+}
+
+fn crop_bgra_to_bounds(
+    bgra: &[u8],
+    src_width: u32,
+    src_height: u32,
+    src_bounds: [i32; 4],
+    dst_bounds: [i32; 4],
+) -> Option<(Vec<u8>, u32, u32, [i32; 4])> {
+    if src_width == 0 || src_height == 0 {
+        return None;
+    }
+    let expected_len = (src_width as usize)
+        .checked_mul(src_height as usize)?
+        .checked_mul(4)?;
+    if bgra.len() < expected_len {
+        return None;
+    }
+
+    let [sx, sy, sw, sh] = src_bounds;
+    let [dx, dy, dw, dh] = dst_bounds;
+    if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 {
+        return None;
+    }
+
+    let left = i64::from(sx).max(i64::from(dx));
+    let top = i64::from(sy).max(i64::from(dy));
+    let right = (i64::from(sx) + i64::from(sw)).min(i64::from(dx) + i64::from(dw));
+    let bottom = (i64::from(sy) + i64::from(sh)).min(i64::from(dy) + i64::from(dh));
+    if right <= left || bottom <= top {
+        return None;
+    }
+
+    let offset_x = (left - i64::from(sx)) as usize;
+    let offset_y = (top - i64::from(sy)) as usize;
+    let crop_w = (right - left) as usize;
+    let crop_h = (bottom - top) as usize;
+    if offset_x.checked_add(crop_w)? > src_width as usize
+        || offset_y.checked_add(crop_h)? > src_height as usize
+    {
+        return None;
+    }
+
+    let src_stride = src_width as usize * 4;
+    let dst_stride = crop_w * 4;
+    let mut out = vec![0u8; dst_stride * crop_h];
+    for row in 0..crop_h {
+        let src_start = (offset_y + row) * src_stride + offset_x * 4;
+        let dst_start = row * dst_stride;
+        out[dst_start..dst_start + dst_stride]
+            .copy_from_slice(&bgra[src_start..src_start + dst_stride]);
+    }
+
+    Some((
+        out,
+        crop_w as u32,
+        crop_h as u32,
+        [left as i32, top as i32, crop_w as i32, crop_h as i32],
+    ))
 }
 
 fn resolve_point(
