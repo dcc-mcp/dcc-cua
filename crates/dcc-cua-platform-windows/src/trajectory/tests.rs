@@ -71,3 +71,11 @@ fn hermite_stroke_handles_large_control_point_counts_without_panic(#[case] count
     );
     assert_eq!(pts.last().unwrap().offset_ms, 500);
 }
+
+#[rstest]
+fn hermite_stroke_preserves_interior_turn_within_budget() {
+    let mut ctrl: Vec<(i32, i32)> = (0..61).map(|i| (i * 2, 20)).collect();
+    ctrl[30] = (60, 100);
+    let pts = interpolate_stroke_hermite(&ctrl, 500, 120);
+    assert!(pts.iter().any(|p| p.x == 60 && p.y == 100));
+}

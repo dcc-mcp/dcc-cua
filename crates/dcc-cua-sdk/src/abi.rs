@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::json;
 
@@ -770,6 +770,7 @@ pub const DCC_CUA_FRAME_FORMAT_JPEG: u32 = 1;
 pub struct DccCuaSession {
     inner: std::sync::Mutex<crate::native::NativeSession>,
     human_interrupted: Arc<AtomicBool>,
+    self_escape_held: Arc<AtomicUsize>,
     closing: AtomicBool,
 }
 
@@ -941,9 +942,11 @@ pub unsafe extern "C" fn dcc_cua_session_open_v1(
         match crate::native::NativeSession::open(pid, hwnd, config) {
             Ok(session) => {
                 let human_interrupted = session.human_interrupted_flag();
+                let self_escape_held = session.self_escape_held_flag();
                 let arc = Arc::new(DccCuaSession {
                     inner: std::sync::Mutex::new(session),
                     human_interrupted,
+                    self_escape_held,
                     closing: AtomicBool::new(false),
                 });
                 // SAFETY: `out_session` was checked non-null.
@@ -1247,8 +1250,11 @@ pub unsafe extern "C" fn dcc_cua_session_human_interrupted_v1(
             );
             return DccCuaStatus::NullPointer;
         };
-        // Lock-free read so trajectory callbacks can poll interruption without deadlocking.
-        let interrupted = sess_arc.human_interrupted.load(Ordering::Acquire);
+        // Lock-free read matching `NativeSession::human_interrupted()` so
+        // trajectory callbacks can poll both pointer takeover and physical Escape.
+        let interrupted = sess_arc.human_interrupted.load(Ordering::Acquire)
+            || (sess_arc.self_escape_held.load(Ordering::Acquire) == 0
+                && crate::native::escape_pressed_now());
         // SAFETY: `out_interrupted` was checked non-null.
         unsafe {
             *out_interrupted = interrupted;

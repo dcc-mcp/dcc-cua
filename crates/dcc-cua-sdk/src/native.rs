@@ -6,6 +6,8 @@
 //! monitor—with zero sidecar process spawn and zero PNG/Base64 stdio tax.
 
 #[cfg(windows)]
+pub use dcc_cua_platform_windows::native_session::escape_pressed_now;
+#[cfg(windows)]
 pub use dcc_cua_platform_windows::{
     CoordinateSpace, HardwareEncoderInfo, HardwareEncoderInventory, HardwareEncoderVendor,
     HardwareVideoCodec, HighResSleeper, InstalledAppInfo, InstalledAppsCatalog, KeyboardCadence,
@@ -296,6 +298,10 @@ mod fallback {
 
     pub fn activate_window_by_id(_pid: u32, _hwnd: u64) -> Result<bool, NativeSessionError> {
         Err(NativeSessionError("unsupported platform".into()))
+    }
+
+    pub fn escape_pressed_now() -> bool {
+        false
     }
 }
 

@@ -1454,6 +1454,13 @@ impl HeldInputGuard {
 impl Drop for HeldInputGuard {
     fn drop(&mut self) {
         let _ = self.release_all();
+        // If any VK_ESCAPE key-up still failed during drop, balance ownership
+        // so future physical Escape presses are never permanently masked.
+        for vk in self.keys.drain(..) {
+            if (vk & 0xff) == VK_ESCAPE {
+                self.self_escape_held.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
     }
 }
 
@@ -1463,7 +1470,9 @@ fn emit(sink: &mut Option<&mut dyn FnMut(TrajectoryEvent)>, event: TrajectoryEve
     }
 }
 
-fn escape_pressed_now() -> bool {
+/// Lock-free check for whether the physical Escape key is currently pressed.
+#[must_use]
+pub fn escape_pressed_now() -> bool {
     (unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE)) } as u16 & 0x8000) != 0
 }
 

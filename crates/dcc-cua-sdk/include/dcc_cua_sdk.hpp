@@ -160,13 +160,7 @@ public:
     return *this;
   }
 
-  void close() noexcept {
-    if (in_execute_ > 0) {
-      close_pending_ = true;
-      return;
-    }
-    dcc_cua_session_close_v1(&raw_);
-  }
+  void close() noexcept { dcc_cua_session_close_v1(&raw_); }
 
   void register_overlay(uint32_t overlay_pid, uint64_t overlay_hwnd = 0) {
     Buffer err;
@@ -200,17 +194,6 @@ public:
     CallbackState state{&on_event, nullptr};
     auto cb = on_event ? &trampoline : nullptr;
     void *ctx = on_event ? static_cast<void *>(&state) : nullptr;
-    struct ExecuteScope {
-      Session *self;
-      ~ExecuteScope() noexcept {
-        if (--self->in_execute_ == 0 && self->close_pending_) {
-          self->close_pending_ = false;
-          dcc_cua_session_close_v1(&self->raw_);
-        }
-      }
-    };
-    ++in_execute_;
-    ExecuteScope scope{this};
     auto st = dcc_cua_session_execute_json_v1(
         raw_, reinterpret_cast<const uint8_t *>(action_json.data()),
         action_json.size(), cb, ctx, out.raw_ptr(), err.raw_ptr());
@@ -256,8 +239,6 @@ private:
   }
 
   DccCuaSession *raw_ = nullptr;
-  int in_execute_ = 0;
-  bool close_pending_ = false;
 };
 
 inline std::string list_installed_apps_json(bool use_warm_cache = true) {

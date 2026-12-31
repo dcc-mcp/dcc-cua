@@ -359,12 +359,12 @@ pub fn interpolate_stroke_hermite(
     }
 
     let max_points = max_points.clamp(4, 200);
-    // Bound input control points so downstream subdivision budgets never invert clamp bounds.
-    let max_ctrl = (max_points / 2).max(2);
-    let pts: Vec<(f64, f64)> = if pts.len() > max_ctrl {
-        (0..max_ctrl)
+    // Preserve every control point that already fits within `max_points`; only
+    // downsample when the raw input itself exceeds the point budget.
+    let pts: Vec<(f64, f64)> = if pts.len() > max_points {
+        (0..max_points)
             .map(|i| {
-                let idx = (i * (pts.len() - 1) + (max_ctrl - 1) / 2) / (max_ctrl - 1);
+                let idx = (i * (pts.len() - 1) + (max_points - 1) / 2) / (max_points - 1);
                 pts[idx]
             })
             .collect()
@@ -374,86 +374,93 @@ pub fn interpolate_stroke_hermite(
     let n = pts.len();
     let duration_ms = duration_ms.clamp(24, 10_000);
 
-    // Compute chord lengths and overshoot-clamped Catmull-Rom tangents.
-    let seg_lens: Vec<f64> = (0..n - 1)
-        .map(|i| (pts[i + 1].0 - pts[i].0).hypot(pts[i + 1].1 - pts[i].1))
-        .collect();
-    let total_chord: f64 = seg_lens.iter().sum::<f64>().max(1.0);
+    // When control points already fill more than half the budget, keep all of
+    // them verbatim rather than dropping interior turns to force subdivisions.
+    let dense: Vec<(f64, f64)> = if n * 2 > max_points {
+        pts
+    } else {
+        // Compute chord lengths and overshoot-clamped Catmull-Rom tangents.
+        let seg_lens: Vec<f64> = (0..n - 1)
+            .map(|i| (pts[i + 1].0 - pts[i].0).hypot(pts[i + 1].1 - pts[i].1))
+            .collect();
+        let total_chord: f64 = seg_lens.iter().sum::<f64>().max(1.0);
 
-    let mut tangents = vec![(0.0_f64, 0.0_f64); n];
-    for i in 0..n {
-        let (tx, ty) = if i == 0 {
-            (pts[1].0 - pts[0].0, pts[1].1 - pts[0].1)
-        } else if i == n - 1 {
-            (pts[n - 1].0 - pts[n - 2].0, pts[n - 1].1 - pts[n - 2].1)
-        } else {
-            let l0 = seg_lens[i - 1].max(1e-6);
-            let l1 = seg_lens[i].max(1e-6);
-            let d0 = (
-                (pts[i].0 - pts[i - 1].0) / l0,
-                (pts[i].1 - pts[i - 1].1) / l0,
-            );
-            let d1 = (
-                (pts[i + 1].0 - pts[i].0) / l1,
-                (pts[i + 1].1 - pts[i].1) / l1,
-            );
-            // Average unit directions scaled by harmonic chord length to prevent loops.
-            let avg_x = 0.5 * (d0.0 + d1.0);
-            let avg_y = 0.5 * (d0.1 + d1.1);
-            let avg_len = avg_x.hypot(avg_y);
-            if avg_len < 1e-6 {
-                (0.0, 0.0)
+        let mut tangents = vec![(0.0_f64, 0.0_f64); n];
+        for i in 0..n {
+            let (tx, ty) = if i == 0 {
+                (pts[1].0 - pts[0].0, pts[1].1 - pts[0].1)
+            } else if i == n - 1 {
+                (pts[n - 1].0 - pts[n - 2].0, pts[n - 1].1 - pts[n - 2].1)
             } else {
-                let scale = l0.min(l1);
-                (avg_x / avg_len * scale, avg_y / avg_len * scale)
-            }
-        };
-        tangents[i] = (tx, ty);
-    }
-
-    // Budget per-segment subdivisions proportionally to chord length (~3-5 px step).
-    let raw_budget = (total_chord / 4.0).ceil() as usize;
-    let hi = max_points.saturating_sub(1).max(2);
-    let lo = (n * 2).min(hi);
-    let target_samples = raw_budget.clamp(lo, hi);
-
-    let mut dense: Vec<(f64, f64)> = Vec::with_capacity(target_samples + 1);
-    dense.push(pts[0]);
-
-    for i in 0..n - 1 {
-        let p0 = pts[i];
-        let p1 = pts[i + 1];
-        let seg_len = seg_lens[i];
-        let substeps = ((seg_len / total_chord) * target_samples as f64)
-            .round()
-            .clamp(2.0, 48.0) as usize;
-
-        // Clamp tangent magnitude to <= 1.2 * seg_len so curves never bulge wildly.
-        let clamp_vec = |t: (f64, f64)| -> (f64, f64) {
-            let m = t.0.hypot(t.1);
-            let cap = seg_len * 1.15;
-            if m > cap && m > 1e-6 {
-                (t.0 * (cap / m), t.1 * (cap / m))
-            } else {
-                t
-            }
-        };
-        let m0 = clamp_vec(tangents[i]);
-        let m1 = clamp_vec(tangents[i + 1]);
-
-        for s in 1..=substeps {
-            let t = s as f64 / substeps as f64;
-            let t2 = t * t;
-            let t3 = t2 * t;
-            let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-            let h10 = t3 - 2.0 * t2 + t;
-            let h01 = -2.0 * t3 + 3.0 * t2;
-            let h11 = t3 - t2;
-            let x = h00 * p0.0 + h10 * m0.0 + h01 * p1.0 + h11 * m1.0;
-            let y = h00 * p0.1 + h10 * m0.1 + h01 * p1.1 + h11 * m1.1;
-            dense.push((x, y));
+                let l0 = seg_lens[i - 1].max(1e-6);
+                let l1 = seg_lens[i].max(1e-6);
+                let d0 = (
+                    (pts[i].0 - pts[i - 1].0) / l0,
+                    (pts[i].1 - pts[i - 1].1) / l0,
+                );
+                let d1 = (
+                    (pts[i + 1].0 - pts[i].0) / l1,
+                    (pts[i + 1].1 - pts[i].1) / l1,
+                );
+                // Average unit directions scaled by harmonic chord length to prevent loops.
+                let avg_x = 0.5 * (d0.0 + d1.0);
+                let avg_y = 0.5 * (d0.1 + d1.1);
+                let avg_len = avg_x.hypot(avg_y);
+                if avg_len < 1e-6 {
+                    (0.0, 0.0)
+                } else {
+                    let scale = l0.min(l1);
+                    (avg_x / avg_len * scale, avg_y / avg_len * scale)
+                }
+            };
+            tangents[i] = (tx, ty);
         }
-    }
+
+        // Budget per-segment subdivisions proportionally to chord length (~3-5 px step).
+        let raw_budget = (total_chord / 4.0).ceil() as usize;
+        let hi = max_points.saturating_sub(1).max(2);
+        let lo = (n * 2).min(hi);
+        let target_samples = raw_budget.clamp(lo, hi);
+
+        let mut samples: Vec<(f64, f64)> = Vec::with_capacity(target_samples + 1);
+        samples.push(pts[0]);
+
+        for i in 0..n - 1 {
+            let p0 = pts[i];
+            let p1 = pts[i + 1];
+            let seg_len = seg_lens[i];
+            let substeps = ((seg_len / total_chord) * target_samples as f64)
+                .round()
+                .clamp(2.0, 48.0) as usize;
+
+            // Clamp tangent magnitude to <= 1.2 * seg_len so curves never bulge wildly.
+            let clamp_vec = |t: (f64, f64)| -> (f64, f64) {
+                let m = t.0.hypot(t.1);
+                let cap = seg_len * 1.15;
+                if m > cap && m > 1e-6 {
+                    (t.0 * (cap / m), t.1 * (cap / m))
+                } else {
+                    t
+                }
+            };
+            let m0 = clamp_vec(tangents[i]);
+            let m1 = clamp_vec(tangents[i + 1]);
+
+            for s in 1..=substeps {
+                let t = s as f64 / substeps as f64;
+                let t2 = t * t;
+                let t3 = t2 * t;
+                let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+                let h10 = t3 - 2.0 * t2 + t;
+                let h01 = -2.0 * t3 + 3.0 * t2;
+                let h11 = t3 - t2;
+                let x = h00 * p0.0 + h10 * m0.0 + h01 * p1.0 + h11 * m1.0;
+                let y = h00 * p0.1 + h10 * m0.1 + h01 * p1.1 + h11 * m1.1;
+                samples.push((x, y));
+            }
+        }
+        samples
+    };
 
     // Arc-length reparameterization so physical pen velocity is uniform & smooth.
     let mut cum_len = Vec::with_capacity(dense.len());

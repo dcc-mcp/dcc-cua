@@ -328,8 +328,6 @@ export function runtimeCapabilities(libPath?: string): Record<string, unknown> {
 export class NativeSession {
   private b: NativeBindings;
   private handle: [any] = [null];
-  private inExecute = 0;
-  private closePending = false;
 
   constructor(pid: number, hwnd: number, options: NativeSessionOptions = {}) {
     this.b = getBindings(options.libPath);
@@ -341,10 +339,6 @@ export class NativeSession {
   }
 
   close(): void {
-    if (this.inExecute > 0) {
-      this.closePending = true;
-      return;
-    }
     if (this.handle[0]) {
       this.b.sessionClose(this.handle);
       this.handle[0] = null;
@@ -419,17 +413,11 @@ export class NativeSession {
           });
         }, koffi.pointer(TrajectoryCallbackProto))
       : null;
-    this.inExecute += 1;
     try {
       const st = this.b.sessionExecute(this.handle[0], buf, buf.length, cb, null, out, err);
       checkStatus(this.b, st, err);
       return JSON.parse(readAndFreeBuffer(this.b, out).toString("utf8"));
     } finally {
-      this.inExecute -= 1;
-      if (this.inExecute === 0 && this.closePending) {
-        this.closePending = false;
-        this.close();
-      }
       if (cb) {
         koffi.unregister(cb);
       }
