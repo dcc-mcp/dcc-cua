@@ -16,9 +16,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_DEFAULT_ERROR_MODE, CREATE_NEW_PROCESS_GROUP, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetProcessId,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_DEFAULT_ERROR_MODE, CREATE_NEW_PROCESS_GROUP,
+    CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    GetProcessId, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
     PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
     STARTF_USESHOWWINDOW, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
 };
@@ -739,12 +739,33 @@ fn resolve_launch_target(req: &LaunchAppRequest) -> Result<(String, String), Str
     Err("launch_app requires one of: path, launch_path, aumid, or name".into())
 }
 
+fn is_hybrid_gui_console_exe(exe_path: &str) -> bool {
+    let Some(stem) = Path::new(exe_path).file_stem().and_then(OsStr::to_str) else {
+        return false;
+    };
+    let lower = stem.to_ascii_lowercase();
+    lower == "blender"
+        || lower.starts_with("houdini")
+        || matches!(lower.as_str(), "hindie" | "hcore" | "hescape" | "hmaster")
+        || lower.starts_with("nuke")
+}
+
 /// Spawn a direct `.exe` detached from the host process tree by reparenting
 /// it to `explorer.exe` via `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` (when a
 /// desktop shell window is available). This prevents the launched application
 /// from appearing nested under the agent service in Task Manager or being
 /// excluded by WASAPI `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE`.
-fn spawn_detached_exe(exe_path: &str, arguments: &[String], show_cmd: i32) -> Option<u32> {
+///
+/// When `suppress_console` is true (e.g., when a GUI `*-launcher.exe` was
+/// resolved to its underlying console-subsystem GUI app like `blender.exe`),
+/// `CREATE_NO_WINDOW` prevents Windows from spawning a stray Terminal/conhost
+/// window alongside the application's GUI window.
+fn spawn_detached_exe(
+    exe_path: &str,
+    arguments: &[String],
+    show_cmd: i32,
+    suppress_console: bool,
+) -> Option<u32> {
     let exe = Path::new(exe_path);
     if !exe.is_absolute()
         || !exe.is_file()
@@ -790,6 +811,11 @@ fn spawn_detached_exe(exe_path: &str, arguments: &[String], show_cmd: i32) -> Op
         let mut cmd_buf = cmd_w.clone();
         let base_flags = CREATE_NEW_PROCESS_GROUP
             | CREATE_DEFAULT_ERROR_MODE
+            | if suppress_console {
+                CREATE_NO_WINDOW
+            } else {
+                0
+            }
             | if breakaway {
                 CREATE_BREAKAWAY_FROM_JOB
             } else {
@@ -912,12 +938,18 @@ fn spawn_detached_exe(exe_path: &str, arguments: &[String], show_cmd: i32) -> Op
 /// Win32 `ShellExecuteExW`.
 pub fn launch_app(req: &LaunchAppRequest) -> Result<LaunchAppResult, String> {
     let (raw_target, launch_kind) = resolve_launch_target(req)?;
+    let mut suppress_console = false;
     let target = if raw_target.to_ascii_lowercase().ends_with(".lnk")
         && let Some(resolved_exe) = resolve_windows_lnk_target(Path::new(&raw_target))
     {
-        resolve_direct_sibling_exe(&resolved_exe)
+        let direct = resolve_direct_sibling_exe(&resolved_exe);
+        suppress_console =
+            !direct.eq_ignore_ascii_case(&resolved_exe) || is_hybrid_gui_console_exe(&direct);
+        direct
     } else if let Some(exe) = extract_windows_exe(&raw_target) {
-        resolve_direct_sibling_exe(&exe)
+        let direct = resolve_direct_sibling_exe(&exe);
+        suppress_console = !direct.eq_ignore_ascii_case(&exe) || is_hybrid_gui_console_exe(&direct);
+        direct
     } else {
         raw_target
     };
@@ -929,7 +961,7 @@ pub fn launch_app(req: &LaunchAppRequest) -> Result<LaunchAppResult, String> {
     };
 
     if launch_kind != "aumid"
-        && let Some(pid) = spawn_detached_exe(&target, &req.arguments, show_cmd)
+        && let Some(pid) = spawn_detached_exe(&target, &req.arguments, show_cmd, suppress_console)
     {
         return Ok(LaunchAppResult {
             ok: true,
