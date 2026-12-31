@@ -1881,6 +1881,36 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
             }),
         )
         .await;
+    let bootstrap_activation = match bootstrap_activation {
+        Err(HostClientError::Remote { ref code, .. }) if code == "user_interrupted" => {
+            // The human-takeover contract now pauses this session until the
+            // same connection explicitly resumes it. The fixture uses a
+            // controlled focus handoff above, so resume and retry the exact
+            // activation once before treating another refusal as a failure.
+            client_request(
+                &mut clients[active_client],
+                "resume_session",
+                json!({
+                    "session_id": first_session_id,
+                    "task_grant_id": first_grant_id,
+                    "window_capability": first_capability,
+                }),
+            )
+            .await;
+            clients[active_client]
+                .request(
+                    "change_window_state",
+                    json!({
+                        "session_id": first_session_id,
+                        "task_grant_id": first_grant_id,
+                        "window_capability": first_capability,
+                        "operation": "activate"
+                    }),
+                )
+                .await
+        }
+        other => other,
+    };
     assert!(
         bootstrap_activation.is_ok()
             || bootstrap_activation
