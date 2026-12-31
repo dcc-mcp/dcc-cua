@@ -429,15 +429,23 @@ impl HostSession {
         observation_id: String,
         accessibility: &Value,
     ) {
-        self.latest_takeover_cycle = crate::human_takeover::observed_yield_cycle();
         self.latest_observation_id = Some(observation_id.clone());
         if self.observation_mode == crate::TaskObservationMode::PixelsOnly {
             self.latest_accessibility_state_id = None;
             self.latest_accessibility_root = None;
         } else {
-            self.latest_accessibility_state_id = Some(observation_id);
+            self.latest_accessibility_state_id = Some(observation_id.clone());
             self.latest_accessibility_root = Some(accessibility.clone());
         }
+        // A completed native snapshot is the effect-reconciliation evidence
+        // required before a human-yielded input lease can resume.
+        crate::human_takeover::note_fresh_observation(
+            self.target_process_id,
+            self.target_window_handle,
+            &observation_id,
+            &self.runtime_session_id,
+            self.latest_takeover_cycle,
+        );
     }
 
     pub(super) fn require_task_authorized_method(

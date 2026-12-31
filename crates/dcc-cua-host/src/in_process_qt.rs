@@ -448,6 +448,7 @@ async fn capture_and_prepare_qt_snapshot(
     capture_timeout_ms: Option<u64>,
     mode: SnapshotTransport,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    let capture_takeover_cycle = crate::human_takeover::observed_yield_cycle();
     let output = in_process_qt_registry()
         .capture_widget(
             host.target_process_id,
@@ -515,6 +516,7 @@ async fn capture_and_prepare_qt_snapshot(
             return Err(error);
         }
     };
+    host.record_takeover_cycle(capture_takeover_cycle);
     host.record_snapshot_observation(observation_id.clone(), &accessibility);
     if host.observation_mode != crate::TaskObservationMode::PixelsOnly {
         host.latest_accessibility_state_id = None;

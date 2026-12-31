@@ -18,11 +18,12 @@ use windows_sys::Win32::{
             KEYEVENTF_KEYUP, SendInput, SetFocus, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON,
         },
         WindowsAndMessaging::{
-            BringWindowToTop, GA_ROOT, GUITHREADINFO, GW_OWNER, GetAncestor, GetForegroundWindow,
-            GetGUIThreadInfo, GetWindow, GetWindowRect, GetWindowThreadProcessId, HWND_TOP,
-            IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SW_RESTORE, SW_SHOW,
-            SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-            SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE,
+            AllowSetForegroundWindow, BringWindowToTop, GA_ROOT, GUITHREADINFO, GW_OWNER,
+            GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowRect,
+            GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+            PostMessageW, SW_RESTORE, SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
+            WM_CLOSE,
         },
     },
 };
@@ -1624,6 +1625,14 @@ fn activate_with_attached_input(
                 Ok((attached_foreground, attached_expected))
             },
         )?;
+    // The caller may be a background Host thread while the target belongs to
+    // another GUI thread. Grant the target a foreground request where Windows
+    // permits it, then establish active/focus state while the input queues are
+    // attached before asking SetForegroundWindow to commit the switch.
+    unsafe {
+        AllowSetForegroundWindow(target.process_id);
+        SetFocus(expected);
+    }
     let api_return = unsafe { BringWindowToTop(expected) };
     diagnostic
         .attempts

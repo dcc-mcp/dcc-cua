@@ -121,12 +121,34 @@ pub(super) fn try_physically_focus_exact_window(
 pub(super) fn request_physical_focus_exact_window(expected: &WindowBinding) -> Result<(), String> {
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
-        SendInput,
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, SM_CYCAPTION,
-        SetCursorPos,
+        GetCursorPos, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
+        SM_CXVIRTUALSCREEN, SM_CYCAPTION, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+
+    let controller_tag = dcc_cua_core::controller_pointer_provenance_tag();
+    let move_input = |x: i32, y: i32| unsafe {
+        let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let width = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+        let height = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+        let norm_x = ((i64::from(x - left) * 65535) / i64::from((width - 1).max(1))) as i32;
+        let norm_y = ((i64::from(y - top) * 65535) / i64::from((height - 1).max(1))) as i32;
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: norm_x,
+                    dy: norm_y,
+                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    dwExtraInfo: controller_tag,
+                    ..MOUSEINPUT::default()
+                },
+            },
+        }
     };
 
     let process_id = expected.process_id;
@@ -135,6 +157,7 @@ pub(super) fn request_physical_focus_exact_window(expected: &WindowBinding) -> R
     let mut rect = RECT::default();
     let mut cursor = POINT::default();
     let original_cursor;
+    let (focus_x, focus_y);
     unsafe {
         let observed = observe_window_binding(window_handle)?;
         if observed != *expected {
@@ -160,18 +183,13 @@ pub(super) fn request_physical_focus_exact_window(expected: &WindowBinding) -> R
             return Ok(());
         }
         original_cursor = (GetCursorPos(&mut cursor) != 0).then_some(cursor);
-        let (focus_x, focus_y) = non_client_focus_point(
+        (focus_x, focus_y) = non_client_focus_point(
             [rect.left, rect.top, rect.right, rect.bottom],
             GetSystemMetrics(SM_CYCAPTION),
         );
-        if SetCursorPos(focus_x, focus_y) == 0 {
-            return Err(format!(
-                "controlled exact-window focus could not move onto fixture before raw input: expected_pid={process_id} expected_hwnd={window_handle}"
-            ));
-        }
     }
-    let controller_tag = dcc_cua_core::controller_pointer_provenance_tag();
     let inputs = [
+        move_input(focus_x, focus_y),
         INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
@@ -200,9 +218,14 @@ pub(super) fn request_physical_focus_exact_window(expected: &WindowBinding) -> R
             std::mem::size_of::<INPUT>() as i32,
         )
     };
-    unsafe {
-        if let Some(original_cursor) = original_cursor {
-            SetCursorPos(original_cursor.x, original_cursor.y);
+    if let Some(original_cursor) = original_cursor {
+        let restore = [move_input(original_cursor.x, original_cursor.y)];
+        unsafe {
+            SendInput(
+                restore.len() as u32,
+                restore.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
         }
     }
     if sent != inputs.len() as u32 {
@@ -385,4 +408,141 @@ pub(super) async fn assert_ordinary_raw_click_focuses_control(
     .await;
     assert_eq!(focused.value["success"], true, "{}", focused.value);
     assert_eq!(focused.value["policy_tier"], "task_grant");
+}
+
+pub(super) async fn confirm_resume_for_client(
+    client: &mut HostClient,
+    session_id: &str,
+    grant_id: &str,
+    capability: &str,
+) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    loop {
+        match client
+            .request(
+                "resume_session",
+                json!({
+                    "session_id": session_id,
+                    "task_grant_id": grant_id,
+                    "window_capability": capability,
+                }),
+            )
+            .await
+        {
+            Ok(_) => return true,
+            Err(HostClientError::Remote { code, message, .. })
+                if code == "invalid_request"
+                    && message.contains("stop the active session before resuming") =>
+            {
+                // Target was already foreground so focus_exact_window did not
+                // click or trigger a human takeover pause.
+                return false;
+            }
+            Err(HostClientError::Remote { code, message, .. })
+                if code == "user_interrupted"
+                    && message.contains("still active")
+                    && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(HostClientError::Remote { code, .. })
+                if code == "fresh_observation_required" && std::time::Instant::now() < deadline =>
+            {
+                let _ = client_request(
+                    client,
+                    "accessibility_snapshot",
+                    json!({
+                        "session_id": session_id,
+                        "task_grant_id": grant_id,
+                        "window_capability": capability,
+                        "max_nodes": 1_000,
+                        "max_depth": 20
+                    }),
+                )
+                .await;
+            }
+            Err(error) => {
+                panic!("unexpected resume_session result after runner focus: {error:?}")
+            }
+        }
+    }
+}
+
+pub(super) async fn confirm_resume_after_runner_focus(
+    clients: &mut [HostClient],
+    sessions: &[(usize, String, String, String, u64)],
+    preferred_client: usize,
+) {
+    let mut order = Vec::with_capacity(sessions.len());
+    if let Some(pos) = sessions
+        .iter()
+        .position(|(client_index, ..)| *client_index == preferred_client)
+    {
+        order.push(pos);
+    }
+    for pos in 0..sessions.len() {
+        if !order.contains(&pos) {
+            order.push(pos);
+        }
+    }
+    let mut order_idx = 0;
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    loop {
+        let (client_index, session_id, grant_id, capability, _) = &sessions[order[order_idx]];
+        let client = &mut clients[*client_index];
+        match client
+            .request(
+                "resume_session",
+                json!({
+                    "session_id": session_id,
+                    "task_grant_id": grant_id,
+                    "window_capability": capability,
+                }),
+            )
+            .await
+        {
+            Ok(_) => return,
+            Err(HostClientError::Remote { code, message, .. })
+                if code == "invalid_request"
+                    && message.contains("stop the active session before resuming") =>
+            {
+                // Target was already foreground so focus_exact_window did not
+                // click or trigger a human takeover pause.
+                return;
+            }
+            Err(HostClientError::Remote { code, message, .. })
+                if code == "user_interrupted"
+                    && message.contains("different PID/HWND lease")
+                    && order_idx + 1 < order.len() =>
+            {
+                order_idx += 1;
+            }
+            Err(HostClientError::Remote { code, message, .. })
+                if code == "user_interrupted"
+                    && message.contains("still active")
+                    && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(HostClientError::Remote { code, .. })
+                if code == "fresh_observation_required" && std::time::Instant::now() < deadline =>
+            {
+                let _ = client_request(
+                    client,
+                    "accessibility_snapshot",
+                    json!({
+                        "session_id": session_id,
+                        "task_grant_id": grant_id,
+                        "window_capability": capability,
+                        "max_nodes": 1_000,
+                        "max_depth": 20
+                    }),
+                )
+                .await;
+            }
+            Err(error) => {
+                panic!("unexpected resume_session result after runner focus: {error:?}")
+            }
+        }
+    }
 }

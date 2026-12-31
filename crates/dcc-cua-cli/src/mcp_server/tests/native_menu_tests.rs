@@ -58,6 +58,11 @@ fn persistent_native_menu_method_is_forwarded_as_a_closed_host_grant() {
     task["observation_mode"] = json!("semantic");
     task["allowed_methods"] = json!(["invoke_menu"]);
     task["allowed_actions"] = json!([]);
+    assert!(
+        server.prepare_task(task.clone()).is_err(),
+        "invoke_menu without a readback method must be rejected"
+    );
+    task["allowed_methods"] = json!(["invoke_menu", "get_window_state"]);
     let id = server.prepare_task(task).unwrap()["task_id"].clone();
     let proposal = &server.proposals[id.as_str().unwrap()];
     assert_eq!(

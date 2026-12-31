@@ -1740,6 +1740,16 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         &window_targets,
     )
     .await;
+    // `arrange_and_assert_cross_host_pixels` invokes `focus_exact_window` from
+    // the separate test-runner process, which can trigger human pointer
+    // takeover on the Host subprocess before the background UIA loop starts.
+    let first_client_index = sessions[0].0;
+    windows_activation::confirm_resume_after_runner_focus(
+        &mut clients,
+        &sessions,
+        first_client_index,
+    )
+    .await;
     for (index, (client_index, session_id, grant_id, capability, window_handle)) in
         sessions.iter().enumerate()
     {
@@ -1841,7 +1851,25 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         .position(|(client_index, ..)| *client_index == 0)
         .expect("first endpoint UIA text index");
     let active_client = *active_client;
+    // The test runner's external `focus_exact_window` click is intentionally
+    // untrusted by the separate Host subprocess and can pause input on the
+    // leased target until a fresh observation and explicit `resume_session`
+    // confirmation are recorded.
     let process_id = windows_fixture_layout::focus_exact_window(&window_targets, *window_handle);
+    let _ = client_request(
+        &mut clients[active_client],
+        "accessibility_snapshot",
+        json!({
+            "session_id": first_session_id,
+            "task_grant_id": first_grant_id,
+            "window_capability": first_capability,
+            "max_nodes": 1_000,
+            "max_depth": 20
+        }),
+    )
+    .await;
+    windows_activation::confirm_resume_after_runner_focus(&mut clients, &sessions, active_client)
+        .await;
     let bootstrap_activation = clients[active_client]
         .request(
             "change_window_state",
@@ -1853,6 +1881,36 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
             }),
         )
         .await;
+    let bootstrap_activation = match bootstrap_activation {
+        Err(HostClientError::Remote { ref code, .. }) if code == "user_interrupted" => {
+            // The human-takeover contract now pauses this session until the
+            // same connection explicitly resumes it. The fixture uses a
+            // controlled focus handoff above, so resume and retry the exact
+            // activation once before treating another refusal as a failure.
+            client_request(
+                &mut clients[active_client],
+                "resume_session",
+                json!({
+                    "session_id": first_session_id,
+                    "task_grant_id": first_grant_id,
+                    "window_capability": first_capability,
+                }),
+            )
+            .await;
+            clients[active_client]
+                .request(
+                    "change_window_state",
+                    json!({
+                        "session_id": first_session_id,
+                        "task_grant_id": first_grant_id,
+                        "window_capability": first_capability,
+                        "operation": "activate"
+                    }),
+                )
+                .await
+        }
+        other => other,
+    };
     assert!(
         bootstrap_activation.is_ok()
             || bootstrap_activation
@@ -1861,6 +1919,8 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         "unexpected bootstrap activation result: {bootstrap_activation:?}"
     );
     windows_fixture_layout::focus_exact_window(&window_targets, *window_handle);
+    windows_activation::confirm_resume_after_runner_focus(&mut clients, &sessions, active_client)
+        .await;
     client_request(
         &mut clients[active_client],
         "escalate_session",
@@ -1933,6 +1993,9 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
     )
     .await;
 
+    windows_fixture_layout::focus_exact_window(&window_targets, *window_handle);
+    windows_activation::confirm_resume_after_runner_focus(&mut clients, &sessions, active_client)
+        .await;
     let escape_snapshot = client_request(
         &mut clients[active_client],
         "snapshot",
@@ -1945,8 +2008,6 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         }),
     )
     .await;
-
-    windows_fixture_layout::focus_exact_window(&window_targets, *window_handle);
     let pressed = client_request(
         &mut clients[active_client],
         "execute_action",

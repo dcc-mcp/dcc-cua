@@ -25,6 +25,11 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.blender) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      # Blender fixtures generate controller-owned input without a human
+      # operator. Keep the interactive takeover observer enabled by default in
+      # real desktops, while making this disposable CI scope deterministic.
+      DCC_CUA_DISABLE_HUMAN_POINTER_TAKEOVER: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

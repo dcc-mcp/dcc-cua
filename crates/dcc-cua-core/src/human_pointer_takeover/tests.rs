@@ -286,3 +286,43 @@ fn non_meaningful_button_release_clears_held_bits_and_prevents_deadlock() {
         .expect("release must unblock idle eligibility");
     assert_eq!(idle.state, PointerTakeoverState::IdleEligible);
 }
+
+#[rstest]
+fn stopped_latched_tracks_button_release_and_extends_quiet_window() {
+    let mut guard = HumanPointerTakeoverGuard::new(QuietPeriodConfig::new(100, 200, 150));
+    guard.activate(sample_lease(1), 0);
+
+    guard
+        .on_pointer_activity(false, true, true, 0b0001, 20)
+        .expect("human button down should yield");
+    let stopped = guard.explicit_stop(Some("session ended".into()), 50);
+    assert_eq!(stopped.state, PointerTakeoverState::StoppedLatched);
+    assert!(!guard.is_quiet_period_elapsed(10_000));
+
+    // Releasing the held button while StoppedLatched must clear held bits and
+    // extend the quiet deadline without clearing the stop latch.
+    let released = guard
+        .on_pointer_activity(false, false, true, 0, 1_000)
+        .expect("button release while stopped latched must be tracked");
+    assert_eq!(
+        released.kind,
+        PointerTakeoverEventKind::HumanActivityObserved
+    );
+    assert_eq!(released.state, PointerTakeoverState::StoppedLatched);
+    assert!(!released.admission_open);
+    assert_eq!(guard.status().held_button_bits, 0);
+    assert!(!guard.is_quiet_period_elapsed(1_149));
+    assert!(guard.is_quiet_period_elapsed(1_150));
+
+    // Continued human pointer motion while StoppedLatched must also extend the
+    // quiet deadline and emit HumanActivityObserved so callers invalidate
+    // stale observation evidence.
+    let moved = guard
+        .on_pointer_activity(false, true, false, 0, 1_200)
+        .expect("pointer move while stopped latched must extend quiet window");
+    assert_eq!(moved.kind, PointerTakeoverEventKind::HumanActivityObserved);
+    assert_eq!(moved.state, PointerTakeoverState::StoppedLatched);
+    assert!(!moved.admission_open);
+    assert!(!guard.is_quiet_period_elapsed(1_299));
+    assert!(guard.is_quiet_period_elapsed(1_300));
+}

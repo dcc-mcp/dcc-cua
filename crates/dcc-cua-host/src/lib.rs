@@ -1699,6 +1699,18 @@ fn default_json_object() -> Value {
     json!({})
 }
 
+pub(crate) async fn stop_and_release_window_session(
+    session: &mut HostSession,
+) -> Result<dcc_cua_core::ComputerUseSessionStopResult, dcc_cua_core::ComputerUseError> {
+    let result = session.session.stop().await;
+    session.invalidate_observations();
+    crate::human_takeover::release_lease_for_target(
+        session.target_process_id,
+        session.target_window_handle,
+    );
+    result
+}
+
 async fn reap_idle_window_sessions(sessions: &mut HashMap<String, HostSession>) {
     let expired = sessions
         .iter()
@@ -1707,8 +1719,7 @@ async fn reap_idle_window_sessions(sessions: &mut HashMap<String, HostSession>) 
         .collect::<Vec<_>>();
     for session_id in expired {
         if let Some(mut session) = sessions.remove(&session_id) {
-            let _ = session.session.stop().await;
-            session.invalidate_observations();
+            let _ = stop_and_release_window_session(&mut session).await;
         }
     }
 }
@@ -1730,7 +1741,7 @@ async fn refresh_connection_session_states(sessions: &mut HashMap<String, HostSe
                 session.interrupted = true;
                 // Cleanup remains legal after authorization ends. Join the
                 // original preparation/capture/recorder owners and retain evidence.
-                let _ = session.session.stop().await;
+                let _ = stop_and_release_window_session(session).await;
             }
             continue;
         }
@@ -1827,7 +1838,7 @@ async fn stop_sessions(
             .collect::<Vec<_>>()
     });
     for (_, mut session) in sessions.drain() {
-        let _ = session.session.stop().await;
+        let _ = stop_and_release_window_session(&mut session).await;
     }
     for (_, mut session) in desktop_sessions.drain() {
         let _ = session.session.stop().await;

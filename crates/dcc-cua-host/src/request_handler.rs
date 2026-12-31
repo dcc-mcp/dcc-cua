@@ -18,6 +18,7 @@ mod input_turn;
 mod maya_plugin;
 pub(crate) mod native_menu;
 pub(crate) mod request_timing;
+mod scoped_frame;
 mod session_helpers;
 mod verification;
 use crate::timing::{HostTimingPhase as Phase, measure_phase as timed};
@@ -28,6 +29,7 @@ pub(super) use capture_preparation::validate_snapshot_capture_diagnostics;
 pub(crate) use confirmation_evidence::*;
 pub(super) use evidence_epoch::*;
 pub(super) use request_timing::handle_request_with_security_services;
+pub(super) use scoped_frame::snapshot_scoped_frame_metadata;
 pub(crate) use session_helpers::*;
 
 pub(crate) struct SnapshotIo<'a, S> {
@@ -1248,8 +1250,8 @@ pub(crate) async fn handle_request_inner(
                 .await?;
             let observation_id = screenshot.observation.observation_id.clone();
             let accessibility = screenshot.accessibility;
-            host.record_snapshot_observation(observation_id.clone(), &accessibility);
             host.record_takeover_cycle(capture_takeover_cycle);
+            host.record_snapshot_observation(observation_id.clone(), &accessibility);
             host.renew_remote_lease(&screenshot.observation, &accessibility)
                 .await;
             let node_count = accessibility["elements"].as_array().map_or(0, Vec::len);
@@ -1945,10 +1947,65 @@ pub(crate) async fn handle_request_inner(
             task_grant_id,
             window_capability,
         } => {
+            if !sessions.contains_key(&session_id) && desktop_sessions.contains_key(&session_id) {
+                let desktop = authorized_desktop_session(
+                    desktop_sessions,
+                    &session_id,
+                    &task_grant_id,
+                    &window_capability,
+                )
+                .await?;
+                let observation_id = desktop
+                    .remote_lease
+                    .as_ref()
+                    .map(|lease| lease.observation_id.as_str());
+                let resumed = crate::human_takeover::approve_human_resume(
+                    0,
+                    0,
+                    observation_id,
+                    &desktop.runtime_session_id,
+                )?;
+                return Ok((
+                    json!({
+                        "type": "session_resumed",
+                        "session_id": session_id,
+                        "resumed": resumed,
+                    }),
+                    None,
+                ));
+            }
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
-            host.session.resume_after_user_approval().await?;
+            if !host.session.is_active()
+                && crate::human_takeover::is_paused_for_target(
+                    host.target_process_id,
+                    host.target_window_handle,
+                )
+            {
+                // Restore observation capability while keeping human-takeover
+                // admission closed. The caller must capture a fresh exact-target
+                // observation and invoke resume_session again to reopen input.
+                host.session.resume_after_user_approval().await?;
+                return Ok((
+                    json!({
+                        "type": "session_resumed",
+                        "session_id": session_id,
+                        "observation_required": true,
+                        "input_admission_open": false,
+                    }),
+                    None,
+                ));
+            }
+            let takeover_resumed = crate::human_takeover::approve_human_resume(
+                host.target_process_id,
+                host.target_window_handle,
+                host.latest_observation_id.as_deref(),
+                &host.runtime_session_id,
+            )?;
+            if !(takeover_resumed && host.session.is_active()) {
+                host.session.resume_after_user_approval().await?;
+            }
             Ok((
                 json!({"type":"session_resumed", "session_id":session_id}),
                 None,
@@ -2069,86 +2126,15 @@ pub(crate) async fn handle_request_inner(
         }
         Request::StopSession { session_id } => {
             let mut host = take_connection_session(sessions, &session_id)?;
-            let result = timed(Phase::SessionCleanup, host.session.stop()).await?;
+            let result = timed(
+                Phase::SessionCleanup,
+                crate::stop_and_release_window_session(&mut host),
+            )
+            .await?;
             if host.agent_buddy.is_none() {
                 buddy::emit_session_end(buddy_client, connection_id, &session_id);
             }
             Ok((session_stopped_response(&session_id, result), None))
         }
     }
-}
-
-/// Build clean-by-default scoped frame metadata for a host snapshot response.
-///
-/// Requires authoritative `window_dpi` and non-zero `capture_generation` from
-/// `capture_provenance` so the host never fabricates DPI or generation values.
-/// Prefers `live_frame_sequence` and `captured_at_ms` from provenance when
-/// present; falls back to `capture_generation` and `fallback_timestamp_unix_ms`
-/// (response assembly time) only for discrete snapshots that omit those keys.
-/// Hosts currently advertise clean target capture only until a native guide
-/// presenter compositor is wired into the runtime.
-pub(super) fn snapshot_scoped_frame_metadata(
-    observation: &dcc_cua_core::ComputerUseObservation,
-    supports_live_frames: bool,
-    fallback_timestamp_unix_ms: u64,
-) -> Option<dcc_cua_core::ScopedFrameMetadata> {
-    let dpi = observation
-        .capture_provenance
-        .get("window_dpi")
-        .and_then(Value::as_u64)
-        .and_then(|value| u32::try_from(value).ok())
-        .filter(|value| *value > 0)?;
-    let capture_generation = observation
-        .capture_provenance
-        .get("capture_generation")
-        .and_then(Value::as_u64)
-        .filter(|value| *value > 0)?;
-    let sequence = observation
-        .capture_provenance
-        .get("live_frame_sequence")
-        .or_else(|| observation.capture_provenance.get("sequence"))
-        .and_then(Value::as_u64)
-        .filter(|value| *value > 0)
-        .unwrap_or(capture_generation);
-    let timestamp_unix_ms = observation
-        .capture_provenance
-        .get("captured_at_ms")
-        .and_then(Value::as_u64)
-        .filter(|value| *value > 0)
-        .unwrap_or(fallback_timestamp_unix_ms);
-    let target_generation = dcc_cua_core::stable_target_generation(
-        observation.process_id,
-        observation.window_handle,
-        observation.source_rect,
-        dpi,
-    );
-    if target_generation == 0 {
-        return None;
-    }
-    let coordinate_mapping = dcc_cua_core::FrameCoordinateMapping::new(
-        observation.source_rect,
-        observation.width,
-        observation.height,
-        dpi,
-    )
-    .ok()?;
-    Some(dcc_cua_core::ScopedFrameMetadata {
-        source: dcc_cua_core::ScopedFrameSource::Snapshot,
-        timestamp_unix_ms,
-        sequence,
-        target_process_id: observation.process_id,
-        target_window_handle: observation.window_handle,
-        target_generation,
-        coordinate_mapping,
-        capabilities: dcc_cua_core::ScopedCaptureCapabilities::with_guide_composition(
-            supports_live_frames,
-        ),
-        layers: dcc_cua_core::ScopedFrameLayerReport::excluded(
-            dcc_cua_core::ScopedFramePurpose::Observation,
-            dcc_cua_core::LayerInclusionStatus::ExcludedDefault,
-            None,
-            None,
-        ),
-        annotation_sequence: None,
-    })
 }

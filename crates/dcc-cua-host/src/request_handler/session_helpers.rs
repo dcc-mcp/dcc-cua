@@ -648,6 +648,16 @@ pub(crate) async fn handle_accessibility_snapshot(
         .latest_full_accessibility_root()
         .cloned()
         .or_else(|| Some(root.clone()));
+    // This path publishes semantic observations directly instead of using the
+    // pixel snapshot helper, so it must publish the same resume evidence bound
+    // to the cycle sampled before capture began.
+    crate::human_takeover::note_fresh_observation(
+        host.target_process_id,
+        host.target_window_handle,
+        &observation_id,
+        &host.runtime_session_id,
+        capture_takeover_cycle,
+    );
     host.renew_remote_lease(&observation, &root).await;
     let target = host
         .session

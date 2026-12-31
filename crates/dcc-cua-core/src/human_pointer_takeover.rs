@@ -272,6 +272,16 @@ impl HumanPointerTakeoverGuard {
         }
     }
 
+    /// Return whether any recorded quiet deadline has elapsed and no human
+    /// pointer button is currently held.
+    #[must_use]
+    pub fn is_quiet_period_elapsed(&self, now_ms: u64) -> bool {
+        self.held_button_bits == 0
+            && self
+                .quiet_deadline_ms
+                .is_none_or(|deadline_ms| now_ms >= deadline_ms)
+    }
+
     /// Close monitoring when the lease ends.
     pub fn close(&mut self, now_ms: u64) -> PointerTakeoverEvent {
         self.admission_open = false;
@@ -299,9 +309,7 @@ impl HumanPointerTakeoverGuard {
     ) -> Option<PointerTakeoverEvent> {
         if matches!(
             self.state,
-            PointerTakeoverState::Inactive
-                | PointerTakeoverState::StoppedLatched
-                | PointerTakeoverState::Unsupported
+            PointerTakeoverState::Inactive | PointerTakeoverState::Unsupported
         ) {
             return None;
         }
@@ -311,16 +319,18 @@ impl HumanPointerTakeoverGuard {
             return None;
         }
 
+        let is_stopped_latched = self.state == PointerTakeoverState::StoppedLatched;
         let was_yielded = self.state == PointerTakeoverState::YieldedHumanActive;
         // Always track button transitions and held bits even when motion is not
         // meaningful, so a release after holding still past the motion reset
-        // window can never permanently deadlock `poll_idle`.
+        // window can never permanently deadlock `poll_idle` or `StoppedLatched`
+        // recovery.
         self.held_button_bits = held_button_bits;
         // A physical click is an explicit human gesture even when the pointer
         // did not move far enough to pass the motion threshold.
         let meaningful = meaningful || is_button_transition;
         if !meaningful {
-            if was_yielded && is_button_transition {
+            if (was_yielded || is_stopped_latched) && is_button_transition {
                 let candidate_deadline =
                     now_ms.saturating_add(self.quiet_config.for_channel(QuietChannel::Click));
                 self.quiet_deadline_ms = Some(
@@ -339,7 +349,6 @@ impl HumanPointerTakeoverGuard {
         }
 
         self.admission_open = false;
-        self.state = PointerTakeoverState::YieldedHumanActive;
         let channel = if is_button_transition {
             QuietChannel::Click
         } else {
@@ -353,6 +362,17 @@ impl HumanPointerTakeoverGuard {
                 }),
         );
 
+        if is_stopped_latched {
+            // Keep the stop latch intact while refreshing the quiet deadline
+            // and signaling callers to invalidate stale observation evidence.
+            return Some(self.event(
+                PointerTakeoverEventKind::HumanActivityObserved,
+                None,
+                now_ms,
+            ));
+        }
+
+        self.state = PointerTakeoverState::YieldedHumanActive;
         let kind = if was_yielded {
             PointerTakeoverEventKind::HumanActivityObserved
         } else {

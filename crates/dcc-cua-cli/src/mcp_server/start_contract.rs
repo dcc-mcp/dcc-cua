@@ -29,6 +29,22 @@ pub(super) fn validate_task_start(
     }
     validate_allowed_methods(input.surface, &input.allowed_methods)?;
     validate_native_lifecycle_methods(&input.allowed_methods)?;
+    if input
+        .allowed_methods
+        .iter()
+        .any(|method| method == "invoke_menu")
+        && !input.allowed_methods.iter().any(|method| {
+            matches!(
+                method.as_str(),
+                "accessibility_snapshot" | "snapshot" | "get_window_state"
+            )
+        })
+    {
+        return Err(
+            "invoke_menu requires an observation/readback method (accessibility_snapshot, snapshot, or get_window_state)"
+                .into(),
+        );
+    }
     capture_popup::validate_start(input)?;
     let preparation_requested = input
         .allowed_methods

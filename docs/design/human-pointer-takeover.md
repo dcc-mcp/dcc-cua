@@ -23,9 +23,12 @@ are waiting on the same native input queue.
 4. A yielded session stays in standby while meaningful human activity continues.
    Wheel events alone do not extend the quiet deadline when scrolling starts
    more than 750 ms after the last meaningful gesture.
-5. After 5 seconds without another meaningful human gesture, the next agent
-   action may resume. It still requires a fresh observation, exact target
-   validation and normal effect reconciliation.
+5. After 5 seconds without another meaningful human gesture, the lease becomes
+   idle-eligible. Quiet time alone never clears the pause. The operator must
+   first approve a completed fresh observation for the same PID/HWND and then
+   call `resume_session`. If no such observation exists, the pending action
+   returns a user-interrupted result so the agent can refresh instead of
+   retrying blindly.
 6. A pressed human button prevents resumption until release.
 7. The guard stores only sanitized activity kind, provenance, held-button bits
    and the meaningful-motion decision. It does not retain pointer coordinates

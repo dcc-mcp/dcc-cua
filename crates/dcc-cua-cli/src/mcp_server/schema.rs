@@ -234,6 +234,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
         "execute_batch",
         "get_session_state",
         "get_input_state",
+        "resume_session",
         "session_health",
         "poll_session_events",
         "clipboard_capture_secret",
@@ -293,7 +294,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "allowed_browser_origins": {"maxItems": 0},
                             "allowed_methods": {"items": {"enum": [
                                 "get_window_state", "change_window_state", "minimize_window", "set_window_frame", "snapshot",
-                                "execute_action", "execute_batch", "get_session_state", "get_input_state", "session_health", "poll_session_events",
+                                "execute_action", "execute_batch", "get_session_state", "get_input_state", "resume_session", "session_health", "poll_session_events",
                                 "live_observation_start", "live_observation_state", "live_observation_stop",
                                 "recording_start", "recording_state", "recording_stop"
                                 ,"capture_preparation_begin", "capture_preparation_state", "capture_preparation_stop", "capture_preparation_snapshot"
