@@ -1238,6 +1238,7 @@ name = "dcc-cua-sdk"
 version = "1.37.1"
 dependencies = [
  "dcc-cua-client",
+ "dcc-cua-platform-windows",
  "dcc-cua-profiles",
  "dcc-cua-protocol",
  "dcc-cua-semantic-profiles",

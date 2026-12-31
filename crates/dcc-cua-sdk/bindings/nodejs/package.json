@@ -1,0 +1,26 @@
+{
+  "name": "@dcc-cua/sdk",
+  "version": "1.37.1",
+  "description": "Zero-sidecar Node.js / TypeScript SDK for dcc-cua backed by the native C ABI (dcc_cua_sdk.dll)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "koffi": "^2.9.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  },
+  "license": "MIT"
+}

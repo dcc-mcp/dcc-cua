@@ -17,7 +17,7 @@ use crate::session::{
 };
 
 pub const ABI_MAJOR: u16 = 1;
-pub const ABI_MINOR: u16 = 1;
+pub const ABI_MINOR: u16 = 2;
 pub const ABI_PATCH: u16 = 0;
 
 #[derive(Debug, Default, Deserialize)]

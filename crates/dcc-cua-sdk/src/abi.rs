@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::json;
 
@@ -760,4 +760,674 @@ pub unsafe extern "C" fn dcc_cua_operation_release_v1(operation: *mut *mut DccCu
             let _ = Box::from_raw(ptr);
         }
     }));
+}
+
+/* ---------------- Native In-Process Session API (ABI v1.1+) ---------------- */
+
+pub const DCC_CUA_FRAME_FORMAT_BGRA8: u32 = 0;
+pub const DCC_CUA_FRAME_FORMAT_JPEG: u32 = 1;
+
+pub struct DccCuaSession {
+    inner: std::sync::Mutex<crate::native::NativeSession>,
+    human_interrupted: Arc<AtomicBool>,
+    self_escape_held: Arc<AtomicUsize>,
+    closing: AtomicBool,
+}
+
+/// Acquire a strong `Arc<DccCuaSession>` reference from a raw caller pointer
+/// without transferring ownership away from the caller.
+///
+/// # Safety
+/// `session` must be null or a valid pointer produced by `Arc::into_raw` in
+/// `dcc_cua_session_open_v1` that has not yet had its caller reference freed.
+unsafe fn borrow_session_arc(session: *mut DccCuaSession) -> Option<Arc<DccCuaSession>> {
+    if session.is_null() {
+        return None;
+    }
+    // SAFETY: Caller guarantees the pointer retains at least one live `Arc` count.
+    unsafe {
+        Arc::increment_strong_count(session);
+        Some(Arc::from_raw(session))
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DccCuaFrame {
+    pub width: u32,
+    pub height: u32,
+    pub bounds_x: i32,
+    pub bounds_y: i32,
+    pub bounds_w: i32,
+    pub bounds_h: i32,
+    pub dpi: u32,
+    pub format: u32,
+    pub sequence: u64,
+    pub capture_ms: u64,
+    pub reused_cached: bool,
+    pub data: DccCuaBuffer,
+}
+
+impl DccCuaFrame {
+    pub const fn empty() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            bounds_x: 0,
+            bounds_y: 0,
+            bounds_w: 0,
+            bounds_h: 0,
+            dpi: 96,
+            format: DCC_CUA_FRAME_FORMAT_BGRA8,
+            sequence: 0,
+            capture_ms: 0,
+            reused_cached: false,
+            data: DccCuaBuffer::empty(),
+        }
+    }
+}
+
+pub type DccCuaTrajectoryEvent = crate::native::TrajectoryEvent;
+
+pub type DccCuaTrajectoryCallbackV1 =
+    extern "C" fn(context: *mut c_void, event: *const DccCuaTrajectoryEvent);
+
+/// Enumerates visible top-level windows directly in-process.
+///
+/// # Safety
+/// `out_json` and `out_error`, when non-null, must point to writable `DccCuaBuffer` memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_list_windows_json_v1(
+    filter_pid: u32,
+    filter_hwnd: u64,
+    out_json: *mut DccCuaBuffer,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_json);
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if out_json.is_null() {
+            write_error_out(out_error, "null_pointer", "out_json must not be null");
+            return DccCuaStatus::NullPointer;
+        }
+        let windows = crate::native::list_visible_windows(
+            (filter_pid != 0).then_some(filter_pid),
+            (filter_hwnd != 0).then_some(filter_hwnd),
+        );
+        write_json_out(out_json, &json!({ "windows": windows }))
+    })
+}
+
+/// Activates the exact `(pid, hwnd)` window directly in-process.
+///
+/// # Safety
+/// `out_foreground` and `out_error`, when non-null, must be valid writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_activate_window_v1(
+    pid: u32,
+    hwnd: u64,
+    out_foreground: *mut bool,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if out_foreground.is_null() {
+            write_error_out(out_error, "null_pointer", "out_foreground must not be null");
+            return DccCuaStatus::NullPointer;
+        }
+        match crate::native::activate_window_by_id(pid, hwnd) {
+            Ok(fg) => {
+                // SAFETY: `out_foreground` was validated non-null.
+                unsafe {
+                    *out_foreground = fg;
+                }
+                DccCuaStatus::Ok
+            }
+            Err(err) => {
+                write_error_out(out_error, "activate_failed", err.to_string());
+                DccCuaStatus::InvalidArgument
+            }
+        }
+    })
+}
+
+/// Opens an in-process native CUA session bound to `(pid, hwnd)`.
+///
+/// # Safety
+/// `config_json` must be valid for `config_len` bytes when `config_len > 0`.
+/// `out_session` and `out_error`, when non-null, must be valid writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_session_open_v1(
+    pid: u32,
+    hwnd: u64,
+    config_json: *const u8,
+    config_len: usize,
+    out_session: *mut *mut DccCuaSession,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if !out_session.is_null() {
+            // SAFETY: Clear out_session up front.
+            unsafe {
+                *out_session = std::ptr::null_mut();
+            }
+        }
+        if out_session.is_null() {
+            write_error_out(out_error, "null_pointer", "out_session must not be null");
+            return DccCuaStatus::NullPointer;
+        }
+        let cfg_text = match read_utf8_arg(config_json, config_len) {
+            Ok(text) => text,
+            Err((status, msg)) => {
+                write_error_out(out_error, "invalid_argument", msg);
+                return status;
+            }
+        };
+        let config: crate::native::NativeSessionConfig = if cfg_text.trim().is_empty() {
+            crate::native::NativeSessionConfig::default()
+        } else {
+            match serde_json::from_str(cfg_text) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    write_error_out(
+                        out_error,
+                        "invalid_argument",
+                        format!("invalid NativeSessionConfig JSON: {err}"),
+                    );
+                    return DccCuaStatus::InvalidArgument;
+                }
+            }
+        };
+        match crate::native::NativeSession::open(pid, hwnd, config) {
+            Ok(session) => {
+                let human_interrupted = session.human_interrupted_flag();
+                let self_escape_held = session.self_escape_held_flag();
+                let arc = Arc::new(DccCuaSession {
+                    inner: std::sync::Mutex::new(session),
+                    human_interrupted,
+                    self_escape_held,
+                    closing: AtomicBool::new(false),
+                });
+                // SAFETY: `out_session` was checked non-null.
+                unsafe {
+                    *out_session = Arc::into_raw(arc) as *mut DccCuaSession;
+                }
+                DccCuaStatus::Ok
+            }
+            Err(err) => {
+                write_error_out(out_error, "session_open_failed", err.to_string());
+                DccCuaStatus::InvalidArgument
+            }
+        }
+    })
+}
+
+/// Closes and frees a `DccCuaSession` handle. Repeated calls are harmless.
+///
+/// # Safety
+/// `session`, when non-null, must point to a handle created by `dcc_cua_session_open_v1` or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_session_close_v1(session: *mut *mut DccCuaSession) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if session.is_null() {
+            return;
+        }
+        // SAFETY: Caller passes pointer to a live session handle.
+        let ptr = unsafe { *session };
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: Clear caller pointer before dropping its Arc reference so
+        // concurrent/re-entrant callbacks holding a clone never see UAF.
+        unsafe {
+            *session = std::ptr::null_mut();
+            let arc = Arc::from_raw(ptr);
+            arc.closing.store(true, Ordering::Release);
+            drop(arc);
+        }
+    }));
+}
+
+/// Registers a trusted companion overlay PID/HWND on `session`.
+///
+/// # Safety
+/// `session` must be a live handle; `out_error`, when non-null, must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_session_register_overlay_v1(
+    session: *mut DccCuaSession,
+    overlay_pid: u32,
+    overlay_hwnd: u64,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        let Some(sess_arc) = (unsafe { borrow_session_arc(session) }) else {
+            write_error_out(out_error, "null_pointer", "session must not be null");
+            return DccCuaStatus::NullPointer;
+        };
+        if sess_arc.closing.load(Ordering::Acquire) {
+            write_error_out(out_error, "shutdown", "session is closing or closed");
+            return DccCuaStatus::Shutdown;
+        }
+        let Ok(mut sess) = sess_arc.inner.lock() else {
+            write_error_out(out_error, "internal", "session lock poisoned");
+            return DccCuaStatus::Internal;
+        };
+        if overlay_pid != 0 {
+            sess.register_trusted_overlay_pid(overlay_pid);
+        }
+        if overlay_hwnd != 0 {
+            sess.register_trusted_overlay_hwnd(overlay_hwnd);
+        }
+        DccCuaStatus::Ok
+    })
+}
+
+/// Grabs one zero-copy BGRA8 or SIMD WIC JPEG frame from `session`.
+///
+/// # Safety
+/// `session` must be a live handle; `out_frame` and `out_error` must be writable when non-null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_session_grab_frame_v1(
+    session: *mut DccCuaSession,
+    timeout_ms: u32,
+    jpeg_quality: f32,
+    out_frame: *mut DccCuaFrame,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if !out_frame.is_null() {
+            // SAFETY: Clear out_frame up front.
+            unsafe {
+                *out_frame = DccCuaFrame::empty();
+            }
+        }
+        if session.is_null() || out_frame.is_null() {
+            write_error_out(
+                out_error,
+                "null_pointer",
+                "session and out_frame must not be null",
+            );
+            return DccCuaStatus::NullPointer;
+        }
+        let Some(sess_arc) = (unsafe { borrow_session_arc(session) }) else {
+            write_error_out(
+                out_error,
+                "null_pointer",
+                "session and out_frame must not be null",
+            );
+            return DccCuaStatus::NullPointer;
+        };
+        if sess_arc.closing.load(Ordering::Acquire) {
+            write_error_out(out_error, "shutdown", "session is closing or closed");
+            return DccCuaStatus::Shutdown;
+        }
+        let Ok(mut sess) = sess_arc.inner.lock() else {
+            write_error_out(out_error, "internal", "session lock poisoned");
+            return DccCuaStatus::Internal;
+        };
+        let frame = match sess.grab_frame(timeout_ms) {
+            Ok(frame) => frame,
+            Err(err) => {
+                write_error_out(out_error, "capture_failed", err.to_string());
+                return DccCuaStatus::RuntimeUnavailable;
+            }
+        };
+        let (format, bytes) = if jpeg_quality > 0.0 {
+            match frame.encode_jpeg(jpeg_quality.clamp(0.1, 1.0)) {
+                Ok(jpeg) => (DCC_CUA_FRAME_FORMAT_JPEG, jpeg),
+                Err(err) => {
+                    write_error_out(out_error, "encode_failed", err);
+                    return DccCuaStatus::Internal;
+                }
+            }
+        } else {
+            (
+                DCC_CUA_FRAME_FORMAT_BGRA8,
+                std::sync::Arc::unwrap_or_clone(frame.bgra),
+            )
+        };
+        // SAFETY: `out_frame` was checked non-null.
+        unsafe {
+            *out_frame = DccCuaFrame {
+                width: frame.width,
+                height: frame.height,
+                bounds_x: frame.bounds[0],
+                bounds_y: frame.bounds[1],
+                bounds_w: frame.bounds[2],
+                bounds_h: frame.bounds[3],
+                dpi: frame.dpi,
+                format,
+                sequence: frame.sequence,
+                capture_ms: frame.capture_ms,
+                reused_cached: frame.reused_cached,
+                data: DccCuaBuffer::from_vec(bytes),
+            };
+        }
+        DccCuaStatus::Ok
+    })
+}
+
+/// Frees and clears a `DccCuaFrame` returned by `dcc_cua_session_grab_frame_v1`.
+///
+/// # Safety
+/// `frame`, when non-null, must point to a `DccCuaFrame` returned by this ABI or zeroed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_frame_free_v1(frame: *mut DccCuaFrame) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if frame.is_null() {
+            return;
+        }
+        // SAFETY: `frame` was checked non-null.
+        unsafe {
+            dcc_cua_buffer_free_v1(&raw mut (*frame).data);
+            *frame = DccCuaFrame::empty();
+        }
+    }));
+}
+
+/// Executes one declarative `NativeAction` JSON payload on `session`.
+///
+/// # Safety
+/// `session` must be a live handle; `action_json` must be valid for `action_len` bytes;
+/// `out_result_json` and `out_error`, when non-null, must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_session_execute_json_v1(
+    session: *mut DccCuaSession,
+    action_json: *const u8,
+    action_len: usize,
+    callback: Option<DccCuaTrajectoryCallbackV1>,
+    context: *mut c_void,
+    out_result_json: *mut DccCuaBuffer,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_result_json);
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if session.is_null() || out_result_json.is_null() {
+            write_error_out(
+                out_error,
+                "null_pointer",
+                "session and out_result_json must not be null",
+            );
+            return DccCuaStatus::NullPointer;
+        }
+        let text = match read_utf8_arg(action_json, action_len) {
+            Ok(t) => t,
+            Err((status, msg)) => {
+                write_error_out(out_error, "invalid_argument", msg);
+                return status;
+            }
+        };
+        let action: crate::native::NativeAction = match serde_json::from_str(text) {
+            Ok(a) => a,
+            Err(err) => {
+                write_error_out(
+                    out_error,
+                    "invalid_argument",
+                    format!("invalid NativeAction JSON: {err}"),
+                );
+                return DccCuaStatus::InvalidArgument;
+            }
+        };
+        // Retain a strong Arc clone for the full execute call so a callback
+        // calling `dcc_cua_session_close_v1` defers deallocation until return.
+        let Some(sess_arc) = (unsafe { borrow_session_arc(session) }) else {
+            write_error_out(
+                out_error,
+                "null_pointer",
+                "session and out_result_json must not be null",
+            );
+            return DccCuaStatus::NullPointer;
+        };
+        if sess_arc.closing.load(Ordering::Acquire) {
+            write_error_out(out_error, "shutdown", "session is closing or closed");
+            return DccCuaStatus::Shutdown;
+        }
+        let mut sess = match sess_arc.inner.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                write_error_out(
+                    out_error,
+                    "invalid_argument",
+                    "session is busy (re-entrant execute is not supported)",
+                );
+                return DccCuaStatus::InvalidArgument;
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                write_error_out(out_error, "internal", "session lock poisoned");
+                return DccCuaStatus::Internal;
+            }
+        };
+        let mut trampoline = |ev: DccCuaTrajectoryEvent| {
+            if let Some(cb) = callback {
+                cb(context, &raw const ev);
+            }
+        };
+        let sink: Option<&mut dyn FnMut(DccCuaTrajectoryEvent)> =
+            callback.map(|_| &mut trampoline as &mut dyn FnMut(DccCuaTrajectoryEvent));
+        match sess.execute(&action, sink) {
+            Ok(result) => {
+                let value =
+                    serde_json::to_value(&result).unwrap_or_else(|_| json!({ "ok": false }));
+                write_json_out(out_result_json, &value)
+            }
+            Err(err) => {
+                write_error_out(out_error, "execute_failed", err.to_string());
+                DccCuaStatus::RuntimeUnavailable
+            }
+        }
+    })
+}
+
+/// Checks whether human takeover or Escape interrupted `session`.
+///
+/// # Safety
+/// `session` must be a live handle; `out_interrupted` and `out_error` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_session_human_interrupted_v1(
+    session: *mut DccCuaSession,
+    out_interrupted: *mut bool,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if session.is_null() || out_interrupted.is_null() {
+            write_error_out(
+                out_error,
+                "null_pointer",
+                "session and out_interrupted must not be null",
+            );
+            return DccCuaStatus::NullPointer;
+        }
+        let Some(sess_arc) = (unsafe { borrow_session_arc(session) }) else {
+            write_error_out(
+                out_error,
+                "null_pointer",
+                "session and out_interrupted must not be null",
+            );
+            return DccCuaStatus::NullPointer;
+        };
+        // Lock-free read matching `NativeSession::human_interrupted()` so
+        // trajectory callbacks can poll both pointer takeover and physical Escape.
+        let interrupted = sess_arc.human_interrupted.load(Ordering::Acquire)
+            || (sess_arc.self_escape_held.load(Ordering::Acquire) == 0
+                && crate::native::escape_pressed_now());
+        // SAFETY: `out_interrupted` was checked non-null.
+        unsafe {
+            *out_interrupted = interrupted;
+        }
+        DccCuaStatus::Ok
+    })
+}
+
+/// Clears the latched human-interrupted state on `session`.
+///
+/// # Safety
+/// `session` must be a live handle; `out_error`, when non-null, must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_session_reset_interrupt_v1(
+    session: *mut DccCuaSession,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if session.is_null() {
+            write_error_out(out_error, "null_pointer", "session must not be null");
+            return DccCuaStatus::NullPointer;
+        }
+        let Some(sess_arc) = (unsafe { borrow_session_arc(session) }) else {
+            write_error_out(out_error, "null_pointer", "session must not be null");
+            return DccCuaStatus::NullPointer;
+        };
+        // Lock-free reset so trajectory callbacks can clear interruption without deadlocking.
+        sess_arc.human_interrupted.store(false, Ordering::Release);
+        DccCuaStatus::Ok
+    })
+}
+
+/* ---------------- Installed Apps, Launch, Wait & GPU Capabilities (ABI v1.2+) ---------------- */
+
+/// Enumerate installed desktop applications in-process, returning the warm
+/// cache (`< 1 ms`) when `use_warm_cache` is true and fresh, or scanning
+/// directly and refreshing the shared cache with zero `dcc-cua.exe` spawn.
+///
+/// # Safety
+/// `out_json` and `out_error`, when non-null, must point to writable `DccCuaBuffer`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_list_installed_apps_json_v1(
+    use_warm_cache: bool,
+    out_json: *mut DccCuaBuffer,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_json);
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if out_json.is_null() {
+            write_error_out(out_error, "null_pointer", "out_json must not be null");
+            return DccCuaStatus::NullPointer;
+        }
+        let catalog = crate::native::list_installed_apps(use_warm_cache);
+        let value = serde_json::to_value(&catalog).unwrap_or_else(|_| json!({ "apps": [] }));
+        write_json_out(out_json, &value)
+    })
+}
+
+/// Launch an application directly in-process via platform APIs (zero sidecar spawn).
+///
+/// # Safety
+/// `request_json` must be valid for `request_len` bytes; output pointers must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_launch_app_json_v1(
+    request_json: *const u8,
+    request_len: usize,
+    out_json: *mut DccCuaBuffer,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_json);
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if out_json.is_null() {
+            write_error_out(out_error, "null_pointer", "out_json must not be null");
+            return DccCuaStatus::NullPointer;
+        }
+        let text = match read_utf8_arg(request_json, request_len) {
+            Ok(t) => t,
+            Err((status, msg)) => {
+                write_error_out(out_error, "invalid_argument", msg);
+                return status;
+            }
+        };
+        let req: crate::native::LaunchAppRequest = match serde_json::from_str(text) {
+            Ok(r) => r,
+            Err(err) => {
+                write_error_out(
+                    out_error,
+                    "invalid_argument",
+                    format!("invalid LaunchAppRequest JSON: {err}"),
+                );
+                return DccCuaStatus::InvalidArgument;
+            }
+        };
+        match crate::native::launch_app(&req) {
+            Ok(res) => {
+                let value = serde_json::to_value(&res).unwrap_or_else(|_| json!({ "ok": true }));
+                write_json_out(out_json, &value)
+            }
+            Err(err) => {
+                write_error_out(out_error, "launch_failed", err);
+                DccCuaStatus::RuntimeUnavailable
+            }
+        }
+    })
+}
+
+/// Wait in-process for a visible top-level window matching `WaitForWindowQuery` JSON.
+///
+/// # Safety
+/// `query_json` must be valid for `query_len` bytes; output pointers must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_wait_for_window_json_v1(
+    query_json: *const u8,
+    query_len: usize,
+    out_json: *mut DccCuaBuffer,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_json);
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if out_json.is_null() {
+            write_error_out(out_error, "null_pointer", "out_json must not be null");
+            return DccCuaStatus::NullPointer;
+        }
+        let text = match read_utf8_arg(query_json, query_len) {
+            Ok(t) => t,
+            Err((status, msg)) => {
+                write_error_out(out_error, "invalid_argument", msg);
+                return status;
+            }
+        };
+        let query: crate::native::WaitForWindowQuery = match serde_json::from_str(text) {
+            Ok(q) => q,
+            Err(err) => {
+                write_error_out(
+                    out_error,
+                    "invalid_argument",
+                    format!("invalid WaitForWindowQuery JSON: {err}"),
+                );
+                return DccCuaStatus::InvalidArgument;
+            }
+        };
+        let found = crate::native::wait_for_window(&query);
+        let value = json!({
+            "found": found.is_some(),
+            "window": found,
+        });
+        write_json_out(out_json, &value)
+    })
+}
+
+/// Inspect platform GPU hardware encoder inventory (Media Foundation NVENC/QSV/AMF),
+/// WGC/WIC availability, and shared warm-cache / resident-host readiness.
+///
+/// # Safety
+/// `out_json` and `out_error`, when non-null, must point to writable `DccCuaBuffer`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_runtime_capabilities_json_v1(
+    out_json: *mut DccCuaBuffer,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_json);
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if out_json.is_null() {
+            write_error_out(out_error, "null_pointer", "out_json must not be null");
+            return DccCuaStatus::NullPointer;
+        }
+        let caps = crate::native::probe_runtime_capabilities();
+        let value = serde_json::to_value(&caps).unwrap_or_else(|_| json!({}));
+        write_json_out(out_json, &value)
+    })
 }

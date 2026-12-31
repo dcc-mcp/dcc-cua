@@ -145,13 +145,17 @@ fn query_initial_held_buttons() -> PointerButtonMask {
 
 /// Process-local non-zero provenance tag embedded into `MOUSEINPUT.dwExtraInfo`
 /// for pointer events injected by this controller process.
+///
+/// Masked to a non-zero 32-bit value because Windows kernel input/hook paths
+/// can truncate `dwExtraInfo` to the lower 32 bits even in 64-bit processes.
 #[must_use]
 pub fn controller_pointer_provenance_tag() -> usize {
     *CONTROLLER_TAG.get_or_init(|| {
         let uuid_bytes = Uuid::new_v4().as_u128();
-        let mixed = (uuid_bytes as usize)
-            ^ ((uuid_bytes >> 64) as usize).rotate_left(17)
-            ^ ((std::process::id() as usize).wrapping_mul(0x9E37_79B9));
+        let mixed = ((uuid_bytes as u32)
+            ^ ((uuid_bytes >> 32) as u32)
+            ^ ((uuid_bytes >> 64) as u32).rotate_left(17)
+            ^ std::process::id().wrapping_mul(0x9E37_79B9)) as usize;
         // Keep non-zero so `dwExtraInfo == 0` can never match.
         if mixed == 0 { 0xDCCA_0678 } else { mixed }
     })

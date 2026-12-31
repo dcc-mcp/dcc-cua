@@ -18,7 +18,7 @@
 #endif
 
 #define DCC_CUA_ABI_MAJOR 1
-#define DCC_CUA_ABI_MINOR 1
+#define DCC_CUA_ABI_MINOR 2
 #define DCC_CUA_ABI_PATCH 0
 
 /**
@@ -79,6 +79,52 @@ typedef struct {
   size_t len;
   size_t capacity;
 } DccCuaBuffer;
+
+/**
+ * Opaque in-process native capture & trajectory execution session (ABI v1.1+).
+ */
+typedef struct DccCuaSession DccCuaSession;
+
+/**
+ * Pixel payload format of `DccCuaFrame.data`.
+ */
+typedef uint32_t DccCuaFrameFormat;
+#define DCC_CUA_FRAME_FORMAT_BGRA8 0u
+#define DCC_CUA_FRAME_FORMAT_JPEG  1u
+
+/**
+ * Caller-owned captured frame returned by `dcc_cua_session_grab_frame_v1`.
+ * Release with `dcc_cua_frame_free_v1`.
+ */
+typedef struct {
+  uint32_t width;
+  uint32_t height;
+  int32_t bounds_x;
+  int32_t bounds_y;
+  int32_t bounds_w;
+  int32_t bounds_h;
+  uint32_t dpi;
+  DccCuaFrameFormat format;
+  uint64_t sequence;
+  uint64_t capture_ms;
+  bool reused_cached;
+  DccCuaBuffer data;
+} DccCuaFrame;
+
+/**
+ * Real-time pointer/gesture telemetry sample emitted synchronously during
+ * `dcc_cua_session_execute_json_v1` so GPU overlays stay frame-locked.
+ */
+typedef struct {
+  int32_t x;
+  int32_t y;
+  uint32_t phase;
+  uint8_t button_down;
+  uint64_t elapsed_ms;
+} DccCuaTrajectoryEvent;
+
+typedef void (*DccCuaTrajectoryCallbackV1)(void *context,
+                                           const DccCuaTrajectoryEvent *event);
 
 /**
  * Completion callback for asynchronous operations. Invoked at most once.
@@ -200,6 +246,135 @@ DCC_CUA_API void dcc_cua_operation_cancel_v1(DccCuaOperation *operation);
  * Release and clear an operation token. Repeated calls are harmless.
  */
 DCC_CUA_API void dcc_cua_operation_release_v1(DccCuaOperation **operation);
+
+/* ---------------- Native In-Process Session API (ABI v1.1+) ---------------- */
+
+/**
+ * Enumerate visible top-level desktop windows in-process (`< 2 ms`, zero spawn).
+ * Pass `0` for `filter_pid` or `filter_hwnd` to match all.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_list_windows_json_v1(uint32_t filter_pid,
+                                                      uint64_t filter_hwnd,
+                                                      DccCuaBuffer *out_json,
+                                                      DccCuaBuffer *out_error);
+
+/**
+ * Bring the exact `(pid, hwnd)` top-level window to the foreground in-process.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_activate_window_v1(uint32_t pid,
+                                                    uint64_t hwnd,
+                                                    bool *out_foreground,
+                                                    DccCuaBuffer *out_error);
+
+/**
+ * Open an in-process native capture & trajectory session bound to `(pid, hwnd)`.
+ * `config_json` may be empty (NULL/0) or a UTF-8 JSON `NativeSessionConfig`.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_session_open_v1(uint32_t pid,
+                                                 uint64_t hwnd,
+                                                 const uint8_t *config_json,
+                                                 size_t config_len,
+                                                 DccCuaSession **out_session,
+                                                 DccCuaBuffer *out_error);
+
+/**
+ * Close and free a native session handle. Repeated calls are harmless.
+ */
+DCC_CUA_API void dcc_cua_session_close_v1(DccCuaSession **session);
+
+/**
+ * Trust a companion overlay PID and/or HWND (e.g., GuideKit GPU overlay) so
+ * Z-order occlusion checks never reject input underneath it.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_session_register_overlay_v1(
+    DccCuaSession *session,
+    uint32_t overlay_pid,
+    uint64_t overlay_hwnd,
+    DccCuaBuffer *out_error);
+
+/**
+ * Grab one frame directly from the persistent WGC pool.
+ * Pass `jpeg_quality <= 0.0f` for raw BGRA8, or `(0.0f, 1.0f]` for hardware
+ * SIMD WIC JPEG output. Release `out_frame` with `dcc_cua_frame_free_v1`.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_session_grab_frame_v1(DccCuaSession *session,
+                                                       uint32_t timeout_ms,
+                                                       float jpeg_quality,
+                                                       DccCuaFrame *out_frame,
+                                                       DccCuaBuffer *out_error);
+
+/**
+ * Free and zero a `DccCuaFrame` returned by `dcc_cua_session_grab_frame_v1`.
+ */
+DCC_CUA_API void dcc_cua_frame_free_v1(DccCuaFrame *frame);
+
+/**
+ * Execute one declarative `NativeAction` JSON payload with smooth trajectory
+ * pacing and optional synchronous `callback` telemetry for GPU overlays.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_session_execute_json_v1(
+    DccCuaSession *session,
+    const uint8_t *action_json,
+    size_t action_len,
+    DccCuaTrajectoryCallbackV1 callback,
+    void *context,
+    DccCuaBuffer *out_result_json,
+    DccCuaBuffer *out_error);
+
+/**
+ * Query whether human mouse/keyboard takeover or Escape interrupted this session.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_session_human_interrupted_v1(
+    DccCuaSession *session,
+    bool *out_interrupted,
+    DccCuaBuffer *out_error);
+
+/**
+ * Clear the latched human-interrupted flag on `session`.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_session_reset_interrupt_v1(
+    DccCuaSession *session,
+    DccCuaBuffer *out_error);
+
+/* ------- Installed Apps, Launch, Wait & GPU Capabilities (ABI v1.2+) ------- */
+
+/**
+ * Enumerate installed desktop applications in-process, returning the shared
+ * warm cache (`< 1 ms`) when `use_warm_cache` is true and fresh, or scanning
+ * directly and populating the cache (zero `dcc-cua.exe` spawn).
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_list_installed_apps_json_v1(
+    bool use_warm_cache,
+    DccCuaBuffer *out_json,
+    DccCuaBuffer *out_error);
+
+/**
+ * Launch an application directly in-process via platform APIs.
+ * `request_json` is a UTF-8 JSON object (`path`, `launch_path`, `aumid`, or `name`).
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_launch_app_json_v1(
+    const uint8_t *request_json,
+    size_t request_len,
+    DccCuaBuffer *out_json,
+    DccCuaBuffer *out_error);
+
+/**
+ * Wait in-process for a visible top-level window matching `query_json`
+ * (`pid`, `process_name`, `title_contains`, `timeout_ms`).
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_wait_for_window_json_v1(
+    const uint8_t *query_json,
+    size_t query_len,
+    DccCuaBuffer *out_json,
+    DccCuaBuffer *out_error);
+
+/**
+ * Inspect native GPU hardware encoders (Media Foundation NVENC/QSV/AMF),
+ * WGC/WIC readiness, and shared warm-cache / resident-host status.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_runtime_capabilities_json_v1(
+    DccCuaBuffer *out_json,
+    DccCuaBuffer *out_error);
 
 #ifdef __cplusplus
 }  /* extern "C" */

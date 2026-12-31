@@ -328,3 +328,15 @@ fn live_composited_overlay_point_and_drag_preflight() {
     assert!(!hit.unwrap().1.visible);
     drop(cover);
 }
+
+#[rstest]
+fn capture_matches_target_tree_accepts_null_child_and_root() {
+    let null = std::ptr::null_mut();
+    let root = 0x1000usize as HWND;
+    let child = 0x2000usize as HWND;
+    let foreign = 0x3000usize as HWND;
+    assert!(capture_matches_target_tree(null, child, root));
+    assert!(capture_matches_target_tree(child, child, root));
+    assert!(capture_matches_target_tree(root, child, root));
+    assert!(!capture_matches_target_tree(foreign, child, root));
+}

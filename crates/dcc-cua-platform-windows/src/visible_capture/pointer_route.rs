@@ -304,8 +304,13 @@ unsafe fn foreground_queue_belongs_to_target(target_pid: u32, hwnd: HWND) -> Opt
     Some(gui)
 }
 
+fn capture_matches_target_tree(capture: HWND, current: HWND, target_root: HWND) -> bool {
+    capture.is_null() || capture == current || capture == target_root
+}
+
 /// Per input transaction. Retain the live browser identity and a reusable
-/// graphics device, never a visibility decision or a frame between mutations.
+/// graphics device while re-verifying passive overlay pixels on each route check
+/// so transparent overlays that repaint opaque pixels cannot bypass verification.
 #[derive(Default)]
 pub(crate) struct PointerContext {
     browser: Option<webview::BrowserChild>,
@@ -446,7 +451,7 @@ impl Route<'_> {
             });
             let mut pid = 0;
             (!current.is_null()
-                && (gui.hwndCapture.is_null() || gui.hwndCapture == current)
+                && capture_matches_target_tree(gui.hwndCapture, current, hwnd)
                 && Some(current as usize as u64) == hit.hit_window_handle
                 && GetWindowThreadProcessId(current, &mut pid) != 0
                 && Some(pid) == hit.hit_process_id
