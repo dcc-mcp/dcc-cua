@@ -15,9 +15,10 @@ pub use dcc_cua_platform_windows::{
     NativeRuntimeCapabilities, NativeSession, NativeSessionConfig, NativeSessionError,
     NativeWindowInfo, PointerPacing, ScheduledPoint, TrajectoryEvent, TrajectoryPhase,
     WaitForWindowQuery, WindowsPointerButton, critically_damped_ease, effective_flight_distance,
-    enumerate_hardware_encoders, flight_duration_ms, interpolate_drag_eased,
-    interpolate_stroke_hermite, launch_app, list_installed_apps, list_visible_windows,
-    probe_runtime_capabilities, sample_approach_flight, wait_for_window,
+    enumerate_hardware_encoders, extract_windows_exe, flight_duration_ms, interpolate_drag_eased,
+    interpolate_stroke_hermite, launch_app, launch_via_start_menu, list_installed_apps,
+    list_visible_windows, parse_windows_lnk_candidates, probe_runtime_capabilities,
+    resolve_windows_lnk_target, sample_approach_flight, wait_for_window,
 };
 
 #[cfg(windows)]
@@ -271,6 +272,13 @@ mod fallback {
 
     pub fn launch_app(_req: &LaunchAppRequest) -> Result<LaunchAppResult, String> {
         Err("in-process launch_app is currently implemented for Windows".into())
+    }
+
+    pub fn launch_via_start_menu(
+        _app_name: &str,
+        _timeout_ms: u32,
+    ) -> Result<LaunchAppResult, String> {
+        Err("in-process launch_via_start_menu is currently implemented for Windows".into())
     }
 
     pub fn wait_for_window(_query: &WaitForWindowQuery) -> Option<NativeWindowInfo> {

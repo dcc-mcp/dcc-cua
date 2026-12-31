@@ -7,25 +7,37 @@
 //! `wait-window`, while still reading and populating the shared warm cache
 //! whenever a resident `dcc-cua` service or sibling DLL host is present.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
-use windows_sys::Win32::System::Threading::GetProcessId;
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
+use windows_sys::Win32::System::Threading::{
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_DEFAULT_ERROR_MODE, CREATE_NEW_PROCESS_GROUP, CreateProcessW,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetProcessId,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
+    STARTF_USESHOWWINDOW, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
+    VK_LWIN, VK_RETURN,
+};
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     ShellExecuteExW,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWMINNOACTIVE, SW_SHOWNORMAL};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetShellWindow, GetWindowThreadProcessId, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL,
+};
 
 use crate::hardware_encoders::{HardwareEncoderInventory, enumerate_hardware_encoders};
 use crate::native_session::{NativeWindowInfo, list_visible_windows};
 
-const CACHE_SCHEMA: &str = "dcc-cua/installed-apps-cache/v1";
+const CACHE_SCHEMA: &str = "dcc-cua/installed-apps-cache/v2";
 const WARM_CACHE_TTL_SECS: u64 = 300;
 const MAX_SCAN_DEPTH: usize = 3;
 const MAX_APPS: usize = 512;
@@ -116,7 +128,7 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 fn apps_cache_path() -> Option<PathBuf> {
-    cache_dir().map(|d| d.join("installed_apps.v1.json"))
+    cache_dir().map(|d| d.join("installed_apps.v2.json"))
 }
 
 fn read_warm_apps_cache() -> Option<(Vec<InstalledAppInfo>, u64)> {
@@ -166,6 +178,326 @@ fn is_noise_shortcut(stem_lower: &str) -> bool {
         || stem_lower.contains("manual")
 }
 
+fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
+    let slice: [u8; 2] = bytes.get(off..off.checked_add(2)?)?.try_into().ok()?;
+    Some(u16::from_le_bytes(slice))
+}
+
+fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    let slice: [u8; 4] = bytes.get(off..off.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_le_bytes(slice))
+}
+
+fn read_utf16_nul(bytes: &[u8], start: usize, limit: usize) -> Option<String> {
+    let slice = bytes.get(start..limit)?;
+    let mut units = Vec::new();
+    for pair in slice.as_chunks::<2>().0 {
+        let u = u16::from_le_bytes(*pair);
+        if u == 0 {
+            break;
+        }
+        units.push(u);
+    }
+    (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
+}
+
+fn read_ansi_nul(bytes: &[u8], start: usize, limit: usize) -> Option<String> {
+    let slice = bytes.get(start..limit)?;
+    let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+    (end > 0).then(|| String::from_utf8_lossy(&slice[..end]).into_owned())
+}
+
+fn expand_windows_env_vars(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(open) = rest.find('%') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('%') else {
+            out.push('%');
+            out.push_str(after);
+            return out;
+        };
+        let key = &after[..close];
+        if !key.is_empty()
+            && let Some(val) = std::env::vars_os()
+                .find(|(k, _)| k.to_str().is_some_and(|ks| ks.eq_ignore_ascii_case(key)))
+                .and_then(|(_, v)| v.into_string().ok())
+        {
+            out.push_str(&val);
+        } else {
+            out.push('%');
+            out.push_str(key);
+            out.push('%');
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Extract a clean Windows `.exe` path from a shortcut target string (quoted or
+/// followed by trailing CLI arguments).
+#[must_use]
+pub fn extract_windows_exe(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let exe = if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        &rest[..end]
+    } else if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".exe") {
+        trimmed
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        let mut search_from = 0;
+        let mut found = None;
+        while let Some(rel) = lower[search_from..].find(".exe") {
+            let end = search_from + rel + 4;
+            if end == trimmed.len()
+                || trimmed[end..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_whitespace)
+            {
+                found = Some(&trimmed[..end]);
+                break;
+            }
+            search_from = end;
+        }
+        found?
+    };
+    let exe = exe.trim();
+    (exe.len() >= 4 && exe[exe.len() - 4..].eq_ignore_ascii_case(".exe")).then(|| exe.to_owned())
+}
+
+/// Parse candidate target paths from a Windows Shell Link (`.lnk`, MS-SHLLINK)
+/// binary payload without COM or PowerShell subprocesses.
+#[must_use]
+pub fn parse_windows_lnk_candidates(bytes: &[u8], lnk_dir: Option<&Path>) -> Vec<String> {
+    const LNK_HEADER_SIZE: u32 = 0x4C;
+    const HAS_TARGET_ID_LIST: u32 = 0x01;
+    const HAS_LINK_INFO: u32 = 0x02;
+    const HAS_NAME: u32 = 0x04;
+    const HAS_RELATIVE_PATH: u32 = 0x08;
+    const HAS_WORKING_DIR: u32 = 0x10;
+    const HAS_ARGUMENTS: u32 = 0x20;
+    const HAS_ICON_LOCATION: u32 = 0x40;
+    const IS_UNICODE: u32 = 0x80;
+    const ENV_VAR_BLOCK_SIG: u32 = 0xA000_0001;
+
+    if bytes.len() < 76 || read_u32_le(bytes, 0) != Some(LNK_HEADER_SIZE) {
+        return Vec::new();
+    }
+    let Some(flags) = read_u32_le(bytes, 20) else {
+        return Vec::new();
+    };
+    let is_unicode = (flags & IS_UNICODE) != 0;
+    let mut pos = 76usize;
+    let mut out = Vec::new();
+    let mut push_candidate = |cand: String| {
+        let trimmed = cand.trim();
+        if !trimmed.is_empty()
+            && !out
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            out.push(trimmed.to_owned());
+        }
+    };
+
+    if (flags & HAS_TARGET_ID_LIST) != 0 {
+        let Some(id_size) = read_u16_le(bytes, pos) else {
+            return out;
+        };
+        let Some(next) = pos
+            .checked_add(2)
+            .and_then(|p| p.checked_add(usize::from(id_size)))
+        else {
+            return out;
+        };
+        if next > bytes.len() {
+            return out;
+        }
+        pos = next;
+    }
+
+    if (flags & HAS_LINK_INFO) != 0 {
+        let li_start = pos;
+        let Some(li_size) = read_u32_le(bytes, pos).map(|n| n as usize) else {
+            return out;
+        };
+        let Some(li_end) = li_start.checked_add(li_size) else {
+            return out;
+        };
+        if li_size >= 28 && li_end <= bytes.len() {
+            let li_hdr_size = read_u32_le(bytes, pos + 4).unwrap_or(0);
+            let li_flags = read_u32_le(bytes, pos + 8).unwrap_or(0);
+            if (li_flags & 0x01) != 0 {
+                if li_hdr_size >= 0x24
+                    && li_size >= 36
+                    && let Some(u_base_off) = read_u32_le(bytes, pos + 28).map(|n| n as usize)
+                    && u_base_off > 0
+                    && let Some(base_pos) = li_start.checked_add(u_base_off)
+                    && let Some(mut path) = read_utf16_nul(bytes, base_pos, li_end)
+                {
+                    if let Some(u_suf_off) = read_u32_le(bytes, pos + 32).map(|n| n as usize)
+                        && u_suf_off > 0
+                        && let Some(suf_pos) = li_start.checked_add(u_suf_off)
+                        && let Some(suf) = read_utf16_nul(bytes, suf_pos, li_end)
+                    {
+                        path.push_str(&suf);
+                    }
+                    push_candidate(path);
+                }
+                if let Some(base_off) = read_u32_le(bytes, pos + 16).map(|n| n as usize)
+                    && base_off > 0
+                    && let Some(base_pos) = li_start.checked_add(base_off)
+                    && let Some(mut path) = read_ansi_nul(bytes, base_pos, li_end)
+                {
+                    if let Some(suf_off) = read_u32_le(bytes, pos + 24).map(|n| n as usize)
+                        && suf_off > 0
+                        && let Some(suf_pos) = li_start.checked_add(suf_off)
+                        && let Some(suf) = read_ansi_nul(bytes, suf_pos, li_end)
+                    {
+                        path.push_str(&suf);
+                    }
+                    push_candidate(path);
+                }
+            }
+            pos = li_end;
+        } else {
+            return out;
+        }
+    }
+
+    let mut rel_path: Option<String> = None;
+    for bit in [
+        HAS_NAME,
+        HAS_RELATIVE_PATH,
+        HAS_WORKING_DIR,
+        HAS_ARGUMENTS,
+        HAS_ICON_LOCATION,
+    ] {
+        if (flags & bit) == 0 {
+            continue;
+        }
+        let Some(count) = read_u16_le(bytes, pos).map(usize::from) else {
+            break;
+        };
+        let char_bytes = if is_unicode { 2 } else { 1 };
+        let Some(str_start) = pos.checked_add(2) else {
+            break;
+        };
+        let Some(str_end) = count
+            .checked_mul(char_bytes)
+            .and_then(|n| str_start.checked_add(n))
+        else {
+            break;
+        };
+        let Some(raw_slice) = bytes.get(str_start..str_end) else {
+            break;
+        };
+        if bit == HAS_RELATIVE_PATH {
+            let decoded = if is_unicode {
+                let units: Vec<u16> = raw_slice
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| u16::from_le_bytes(*p))
+                    .collect();
+                String::from_utf16_lossy(&units)
+            } else {
+                String::from_utf8_lossy(raw_slice).into_owned()
+            };
+            if !decoded.trim().is_empty() {
+                rel_path = Some(decoded.trim().to_owned());
+            }
+        }
+        pos = str_end;
+    }
+
+    while let Some(blk_size) = read_u32_le(bytes, pos).map(|n| n as usize) {
+        if blk_size < 4 {
+            break;
+        }
+        let Some(blk_end) = pos.checked_add(blk_size) else {
+            break;
+        };
+        if blk_end > bytes.len() {
+            break;
+        }
+        if blk_size >= 788 && read_u32_le(bytes, pos + 4) == Some(ENV_VAR_BLOCK_SIG) {
+            if let Some(u_target) = read_utf16_nul(bytes, pos + 268, blk_end) {
+                push_candidate(expand_windows_env_vars(&u_target));
+            }
+            if let Some(a_target) = read_ansi_nul(bytes, pos + 8, pos + 268) {
+                push_candidate(expand_windows_env_vars(&a_target));
+            }
+        }
+        pos = blk_end;
+    }
+
+    if let Some(rel) = rel_path
+        && let Some(dir) = lnk_dir
+    {
+        push_candidate(dir.join(rel).to_string_lossy().into_owned());
+    }
+
+    out
+}
+
+/// Resolve a Windows `.lnk` file on disk to its underlying `.exe` target path
+/// when available (returning `None` for MSI-advertised or shell-only links).
+#[must_use]
+pub fn resolve_windows_lnk_target(lnk_path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(lnk_path).ok()?;
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(lnk_path).ok()?;
+    for candidate in parse_windows_lnk_candidates(&bytes, lnk_path.parent()) {
+        let Some(exe) = extract_windows_exe(&candidate) else {
+            continue;
+        };
+        let path = Path::new(&exe);
+        if path.is_absolute() && path.is_file() {
+            return Some(exe);
+        }
+    }
+    None
+}
+
+fn resolve_direct_sibling_exe(exe: &str) -> String {
+    let path = Path::new(exe);
+    if let Some(stem) = path.file_stem().and_then(OsStr::to_str)
+        && stem.len() > "-launcher".len()
+        && stem[stem.len() - "-launcher".len()..].eq_ignore_ascii_case("-launcher")
+    {
+        let base = &stem[..stem.len() - "-launcher".len()];
+        let sibling = path.with_file_name(format!("{base}.exe"));
+        if std::fs::symlink_metadata(&sibling).is_ok_and(|m| m.is_file())
+            && let Some(s) = sibling.to_str()
+        {
+            return s.to_owned();
+        }
+    }
+    exe.to_owned()
+}
+
+fn derive_process_name_from_exe(exe: &str) -> Option<String> {
+    let stem = Path::new(exe).file_stem().and_then(OsStr::to_str)?;
+    let base = if stem.len() > "-launcher".len()
+        && stem[stem.len() - "-launcher".len()..].eq_ignore_ascii_case("-launcher")
+    {
+        &stem[..stem.len() - "-launcher".len()]
+    } else {
+        stem
+    };
+    (!base.is_empty()).then(|| format!("{base}.exe"))
+}
+
 fn scan_start_menu_dir(dir: &Path, depth: usize, out: &mut BTreeMap<String, InstalledAppInfo>) {
     if depth > MAX_SCAN_DEPTH || out.len() >= MAX_APPS {
         return;
@@ -203,11 +535,19 @@ fn scan_start_menu_dir(dir: &Path, depth: usize, out: &mut BTreeMap<String, Inst
         if is_noise_shortcut(&key) {
             continue;
         }
+        let resolved_exe = resolve_windows_lnk_target(&path);
+        let (launch_path, process_name) = match resolved_exe {
+            Some(exe) => {
+                let proc_name = derive_process_name_from_exe(&exe);
+                (exe, proc_name)
+            }
+            None => (path.to_string_lossy().into_owned(), None),
+        };
         out.entry(key).or_insert_with(|| InstalledAppInfo {
             name: name.to_owned(),
-            launch_path: path.to_string_lossy().into_owned(),
+            launch_path,
             aumid: None,
-            process_name: None,
+            process_name,
             source: "start_menu".into(),
         });
     }
@@ -399,10 +739,207 @@ fn resolve_launch_target(req: &LaunchAppRequest) -> Result<(String, String), Str
     Err("launch_app requires one of: path, launch_path, aumid, or name".into())
 }
 
-/// Launch an application directly in-process via Win32 `ShellExecuteExW`
-/// without spawning `dcc-cua.exe`.
+/// Spawn a direct `.exe` detached from the host process tree by reparenting
+/// it to `explorer.exe` via `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` (when a
+/// desktop shell window is available). This prevents the launched application
+/// from appearing nested under the agent service in Task Manager or being
+/// excluded by WASAPI `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE`.
+fn spawn_detached_exe(exe_path: &str, arguments: &[String], show_cmd: i32) -> Option<u32> {
+    let exe = Path::new(exe_path);
+    if !exe.is_absolute()
+        || !exe.is_file()
+        || !exe
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        return None;
+    }
+
+    let mut cmd_line = quote_win_arg(exe_path);
+    for arg in arguments {
+        cmd_line.push(' ');
+        cmd_line.push_str(&quote_win_arg(arg));
+    }
+    let mut cmd_w = wide_null(&cmd_line);
+    let app_w = wide_null(exe_path);
+    let workdir_w = exe
+        .parent()
+        .and_then(Path::to_str)
+        .filter(|s| !s.is_empty())
+        .map(wide_null);
+
+    // SAFETY: Win32 shell/process handle queries check null/zero before use and
+    // close every acquired handle before returning.
+    let explorer_handle: HANDLE = unsafe {
+        let shell_hwnd = GetShellWindow();
+        if shell_hwnd.is_null() {
+            std::ptr::null_mut()
+        } else {
+            let mut shell_pid = 0u32;
+            GetWindowThreadProcessId(shell_hwnd, &raw mut shell_pid);
+            if shell_pid != 0 && shell_pid != std::process::id() {
+                OpenProcess(PROCESS_CREATE_PROCESS, 0, shell_pid)
+            } else {
+                std::ptr::null_mut()
+            }
+        }
+    };
+
+    let try_create = |breakaway: bool| -> Option<u32> {
+        let mut cmd_buf = cmd_w.clone();
+        let base_flags = CREATE_NEW_PROCESS_GROUP
+            | CREATE_DEFAULT_ERROR_MODE
+            | if breakaway {
+                CREATE_BREAKAWAY_FROM_JOB
+            } else {
+                0
+            };
+
+        if !explorer_handle.is_null() {
+            // SAFETY: `attr_buf` is 8-byte aligned and stays alive until
+            // `DeleteProcThreadAttributeList` completes; `parent_slot` stays
+            // alive across `CreateProcessW`.
+            unsafe {
+                let mut attr_size: usize = 0;
+                let _ = InitializeProcThreadAttributeList(
+                    std::ptr::null_mut(),
+                    1,
+                    0,
+                    &raw mut attr_size,
+                );
+                if attr_size > 0 {
+                    let word_count = attr_size.div_ceil(std::mem::size_of::<usize>());
+                    let mut attr_buf = vec![0usize; word_count];
+                    let attr_list: LPPROC_THREAD_ATTRIBUTE_LIST = attr_buf.as_mut_ptr().cast();
+                    if InitializeProcThreadAttributeList(attr_list, 1, 0, &raw mut attr_size) != 0 {
+                        let mut parent_slot: HANDLE = explorer_handle;
+                        let updated = UpdateProcThreadAttribute(
+                            attr_list,
+                            0,
+                            PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize,
+                            (&raw mut parent_slot).cast(),
+                            std::mem::size_of::<HANDLE>(),
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                        );
+                        if updated != 0 {
+                            let mut si_ex: STARTUPINFOEXW = std::mem::zeroed();
+                            si_ex.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+                            si_ex.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
+                            si_ex.StartupInfo.wShowWindow = show_cmd as u16;
+                            si_ex.lpAttributeList = attr_list;
+                            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+                            let ok = CreateProcessW(
+                                app_w.as_ptr(),
+                                cmd_buf.as_mut_ptr(),
+                                std::ptr::null(),
+                                std::ptr::null(),
+                                0,
+                                base_flags | EXTENDED_STARTUPINFO_PRESENT,
+                                std::ptr::null(),
+                                workdir_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                                &raw const si_ex.StartupInfo,
+                                &raw mut pi,
+                            );
+                            DeleteProcThreadAttributeList(attr_list);
+                            if ok != 0 {
+                                let pid = pi.dwProcessId;
+                                if !pi.hThread.is_null() {
+                                    let _ = CloseHandle(pi.hThread);
+                                }
+                                if !pi.hProcess.is_null() {
+                                    let _ = CloseHandle(pi.hProcess);
+                                }
+                                return (pid != 0).then_some(pid);
+                            }
+                            return None;
+                        }
+                        DeleteProcThreadAttributeList(attr_list);
+                    }
+                }
+            }
+        }
+
+        // SAFETY: Standard detached `CreateProcessW` without handle inheritance.
+        unsafe {
+            let mut si: STARTUPINFOW = std::mem::zeroed();
+            si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = show_cmd as u16;
+            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            let ok = CreateProcessW(
+                app_w.as_ptr(),
+                cmd_buf.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                base_flags,
+                std::ptr::null(),
+                workdir_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                &raw const si,
+                &raw mut pi,
+            );
+            if ok != 0 {
+                let pid = pi.dwProcessId;
+                if !pi.hThread.is_null() {
+                    let _ = CloseHandle(pi.hThread);
+                }
+                if !pi.hProcess.is_null() {
+                    let _ = CloseHandle(pi.hProcess);
+                }
+                return (pid != 0).then_some(pid);
+            }
+        }
+        None
+    };
+
+    let pid = try_create(true).or_else(|| try_create(false));
+    if !explorer_handle.is_null() {
+        // SAFETY: Handle obtained from `OpenProcess` above.
+        unsafe {
+            let _ = CloseHandle(explorer_handle);
+        }
+    }
+    let _ = &mut cmd_w;
+    pid
+}
+
+/// Launch an application directly in-process without spawning `dcc-cua.exe`.
+/// Direct `.exe` targets are launched detached and reparented to `explorer.exe`
+/// so they never inherit the agent host's process tree, Job Object, or WASAPI
+/// loopback exclusion tree; `.lnk` and UWP `shell:appsfolder\` targets use
+/// Win32 `ShellExecuteExW`.
 pub fn launch_app(req: &LaunchAppRequest) -> Result<LaunchAppResult, String> {
-    let (target, launch_kind) = resolve_launch_target(req)?;
+    let (raw_target, launch_kind) = resolve_launch_target(req)?;
+    let target = if raw_target.to_ascii_lowercase().ends_with(".lnk")
+        && let Some(resolved_exe) = resolve_windows_lnk_target(Path::new(&raw_target))
+    {
+        resolve_direct_sibling_exe(&resolved_exe)
+    } else if let Some(exe) = extract_windows_exe(&raw_target) {
+        resolve_direct_sibling_exe(&exe)
+    } else {
+        raw_target
+    };
+
+    let show_cmd = if req.start_minimized {
+        SW_SHOWMINNOACTIVE
+    } else {
+        SW_SHOWNORMAL
+    };
+
+    if launch_kind != "aumid"
+        && let Some(pid) = spawn_detached_exe(&target, &req.arguments, show_cmd)
+    {
+        return Ok(LaunchAppResult {
+            ok: true,
+            pid: Some(pid),
+            launch_kind,
+            target,
+            message: Some("detached_explorer_parent".into()),
+        });
+    }
+
     let verb_w = wide_null("open");
     let file_w = wide_null(&target);
     let params_str = req
@@ -412,12 +949,6 @@ pub fn launch_app(req: &LaunchAppRequest) -> Result<LaunchAppResult, String> {
         .collect::<Vec<_>>()
         .join(" ");
     let params_w = (!params_str.is_empty()).then(|| wide_null(&params_str));
-
-    let show_cmd = if req.start_minimized {
-        SW_SHOWMINNOACTIVE
-    } else {
-        SW_SHOWNORMAL
-    };
 
     // SAFETY: `SHELLEXECUTEINFOW` pointers remain valid throughout `ShellExecuteExW`,
     // and any returned `hProcess` handle is closed immediately after reading its PID.
@@ -453,6 +984,195 @@ pub fn launch_app(req: &LaunchAppRequest) -> Result<LaunchAppResult, String> {
         target,
         message: None,
     })
+}
+
+fn send_vk_tap(vk: u16) -> Result<(), String> {
+    let inputs = [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: 0,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+    ];
+    // SAFETY: `inputs` is a stack array of valid `INPUT` structs.
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent != inputs.len() as u32 {
+        return Err(format!("SendInput key tap failed (sent {sent}/2)"));
+    }
+    Ok(())
+}
+
+fn send_unicode_text_single_line(text: &str) -> Result<(), String> {
+    let mut inputs = Vec::with_capacity(text.len() * 2);
+    for unit in text.encode_utf16() {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: 0,
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        });
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: 0,
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        });
+    }
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: `inputs` contains valid `KEYEVENTF_UNICODE` `INPUT` entries.
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent != inputs.len() as u32 {
+        return Err(format!(
+            "SendInput unicode text failed (sent {sent}/{})",
+            inputs.len()
+        ));
+    }
+    Ok(())
+}
+
+fn is_windows_shell_chrome(app_name: &str) -> bool {
+    let lower = app_name.to_ascii_lowercase();
+    matches!(
+        lower.trim_end_matches(".exe"),
+        "searchhost"
+            | "searchapp"
+            | "startmenuexperiencehost"
+            | "shellexperiencehost"
+            | "textinputhost"
+            | "applicationframehost"
+            | "explorer"
+    )
+}
+
+/// Skydive-style universal Windows Start Menu launcher fallback:
+/// presses `Win`, types a validated single-line application query via Unicode
+/// `SendInput`, presses `Enter`, and waits for a newly opened non-shell window.
+/// Because Windows Explorer launches the Start Menu result, the spawned process
+/// is automatically detached from the caller's process tree.
+pub fn launch_via_start_menu(app_name: &str, timeout_ms: u32) -> Result<LaunchAppResult, String> {
+    let trimmed = app_name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 72 || trimmed.chars().any(char::is_control) {
+        return Err("invalid single-line application name for Start Menu launch".into());
+    }
+    let self_pid = std::process::id();
+    let before_hwnds: HashSet<u64> = list_visible_windows(None, None)
+        .into_iter()
+        .map(|w| w.window_id)
+        .collect();
+
+    send_vk_tap(VK_LWIN)?;
+    std::thread::sleep(Duration::from_millis(450));
+    send_unicode_text_single_line(trimmed)?;
+    std::thread::sleep(Duration::from_millis(480));
+    send_vk_tap(VK_RETURN)?;
+
+    let query_lower = trimmed.to_ascii_lowercase();
+    let query_compact: String = query_lower
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    let deadline =
+        Instant::now() + Duration::from_millis(u64::from(timeout_ms.clamp(2_000, 25_000)));
+    let mut fallback_new_window: Option<NativeWindowInfo> = None;
+
+    loop {
+        let windows = list_visible_windows(None, None);
+        for w in windows {
+            if w.pid == self_pid
+                || before_hwnds.contains(&w.window_id)
+                || w.minimized
+                || w.title.trim().is_empty()
+                || is_windows_shell_chrome(&w.app_name)
+            {
+                continue;
+            }
+            let app_compact: String = w
+                .app_name
+                .trim_end_matches(".exe")
+                .to_ascii_lowercase()
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect();
+            let title_lower = w.title.to_ascii_lowercase();
+            let matched = (!query_compact.is_empty()
+                && (app_compact == query_compact
+                    || app_compact.contains(&query_compact)
+                    || query_compact.contains(&app_compact)))
+                || title_lower.contains(&query_lower);
+            if matched {
+                return Ok(LaunchAppResult {
+                    ok: true,
+                    pid: Some(w.pid),
+                    launch_kind: "start_menu".into(),
+                    target: w.app_name,
+                    message: Some(w.title),
+                });
+            }
+            if fallback_new_window.is_none() && w.is_foreground {
+                fallback_new_window = Some(w);
+            }
+        }
+        if Instant::now() >= deadline {
+            if let Some(w) = fallback_new_window {
+                return Ok(LaunchAppResult {
+                    ok: true,
+                    pid: Some(w.pid),
+                    launch_kind: "start_menu".into(),
+                    target: w.app_name,
+                    message: Some(w.title),
+                });
+            }
+            return Err(format!(
+                "no new application window appeared after Start Menu launch for `{trimmed}`"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
 }
 
 /// Wait in-process for a visible top-level window matching `query` (`pid`,

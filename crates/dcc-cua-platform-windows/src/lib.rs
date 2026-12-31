@@ -176,8 +176,9 @@ pub fn desktop_state() -> WindowsDesktopState {
 #[cfg(windows)]
 pub use apps_launch::{
     InstalledAppInfo, InstalledAppsCatalog, LaunchAppRequest, LaunchAppResult,
-    NativeRuntimeCapabilities, WaitForWindowQuery, launch_app, list_installed_apps,
-    probe_runtime_capabilities, wait_for_window,
+    NativeRuntimeCapabilities, WaitForWindowQuery, extract_windows_exe, launch_app,
+    launch_via_start_menu, list_installed_apps, parse_windows_lnk_candidates,
+    probe_runtime_capabilities, resolve_windows_lnk_target, wait_for_window,
 };
 #[cfg(windows)]
 pub use hardware_encoders::{
