@@ -86,5 +86,24 @@ impl ActionProfile {
     }
 }
 
+/// Measure only the MCP tool-result projection itself, and only on success.
+/// The surrounding `call_tool` elapsed time covers the whole Host RPC and
+/// must never be counted as response projection.
+pub(super) fn project_tool_result(
+    profile: Option<&ActionProfile>,
+    host: Value,
+    attachment_bytes: Option<&[u8]>,
+    summary: Option<&str>,
+    projection: crate::mcp_output::ResponseProjection,
+) -> Result<Value, String> {
+    let start = profile.map(|_| std::time::Instant::now());
+    let result =
+        crate::mcp_output::project_tool_result(host, attachment_bytes, summary, projection);
+    if let (Ok(_), Some(profile), Some(start)) = (&result, profile, start) {
+        profile.record_mcp_projection(start.elapsed());
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests;

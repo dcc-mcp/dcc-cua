@@ -25,7 +25,7 @@ async fn metrics_report_bounded_per_task_method_latency_without_payloads() {
 #[rstest]
 fn metrics_bucket_task_method_latency_without_retaining_individual_samples() {
     let mut metrics = McpPerformance::new();
-    metrics.record_tool_call("start_task", Duration::from_millis(900), None, None);
+    metrics.record_tool_call("start_task", Duration::from_millis(900));
     for ms in [20, 25, 26, 5100] {
         metrics.record_task_method("browser_snapshot", Duration::from_millis(ms));
     }
@@ -47,4 +47,35 @@ fn metrics_bucket_task_method_latency_without_retaining_individual_samples() {
         report["task_methods"]["browser_snapshot"]["latency_bucket_counts"],
         json!([2, 1, 0, 0, 0, 0, 0, 1])
     );
+}
+
+#[rstest]
+fn mcp_projection_records_only_successful_tool_result_projection() {
+    let mut server = test_server();
+    server.action_profile = Some(std::sync::Arc::new(action_profile::ActionProfile::default()));
+    let profile = server.action_profile.as_ref().unwrap();
+
+    let ok = action_profile::project_tool_result(
+        Some(profile),
+        json!({"type": "action_completed", "ok": true}),
+        None,
+        None,
+        crate::mcp_output::ResponseProjection::StructuredOnly,
+    );
+    assert!(ok.is_ok());
+    let report = profile.report();
+    assert_eq!(report["response_projection"]["count"], 1);
+    assert!(report["response_projection"]["total_ns"].as_u64().unwrap() > 0);
+    // Only the projection itself is measured, never the whole call_tool duration.
+    assert!(report["response_projection"]["total_ns"].as_u64().unwrap() < 500_000_000);
+
+    let err = action_profile::project_tool_result(
+        Some(profile),
+        json!({"type": "action_completed", "image": {"offset": 0, "length": 4}}),
+        None,
+        None,
+        crate::mcp_output::ResponseProjection::Full,
+    );
+    assert!(err.is_err());
+    assert_eq!(profile.report()["response_projection"]["count"], 1);
 }

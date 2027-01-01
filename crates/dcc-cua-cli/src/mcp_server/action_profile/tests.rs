@@ -50,7 +50,50 @@ fn action_profile_keeps_returned_action_totals_and_nested_counts_separate() {
         ("validation_capture", 2, 8),
         ("publication_capture", 2, 23),
         ("capture_exclusion", 0, 0),
+        ("post_observation_outer", 0, 0),
+        ("response_projection", 0, 0),
     ] {
         assert_eq!(report[name], json!({"count": count, "total_ns": total_ns}));
     }
+}
+
+#[rstest]
+fn action_profile_keeps_diagnostic_phases_isolated_from_host_samples() {
+    use HostTimingPhase as Phase;
+    let profile = ActionProfile::default();
+    let sample = HostTimingSample {
+        schema: HOST_TIMING_SCHEMA,
+        sequence: 1,
+        kind: HostTimingRequestKind::ExecuteAction,
+        outcome: HostTimingOutcome::Returned,
+        elapsed_ns: 10_000,
+        stages: [
+            (Phase::PostObservation, 1, 4_000),
+            (Phase::PostObservationOutsideCapture, 1, 5_000),
+            (Phase::ResponseProjection, 1, 300),
+        ]
+        .into_iter()
+        .map(|(phase, count, total_ns)| HostTimingStageSummary {
+            phase,
+            count,
+            total_ns,
+            dropped_count: 0,
+        })
+        .collect(),
+    };
+    profile.record(sample);
+    profile.record_mcp_projection(Duration::from_nanos(700));
+    let report = profile.report();
+    assert_eq!(
+        report["post_observation"],
+        json!({"count": 1, "total_ns": 4000})
+    );
+    assert_eq!(
+        report["post_observation_outer"],
+        json!({"count": 1, "total_ns": 5000})
+    );
+    assert_eq!(
+        report["response_projection"],
+        json!({"count": 2, "total_ns": 1000})
+    );
 }

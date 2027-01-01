@@ -61,19 +61,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use owned_host::{
-    OwnedHostTask, finish_owned_host_task, stop_owned_task_session, stopped_task_status,
-    task_cleanup_payload,
-};
-
 use super::connection_diagnostics::{
     AssociatedHost, CloseReason, ConnectionDiagnostics, RESOURCE_URI as CONNECTION_RESOURCE,
     TaskCounts,
 };
-
+use owned_host::{
+    OwnedHostTask, finish_owned_host_task, stop_owned_task_session, stopped_task_status,
+    task_cleanup_payload,
+};
 use performance::McpPerformance;
-
 const PERFORMANCE_RESOURCE_URI: &str = "dcc-cua://connection/metrics";
+
 #[allow(unused_imports)]
 use discovery::SUPPORTED_PROTOCOL_VERSIONS;
 pub(crate) use discovery::{LATEST_PROTOCOL_VERSION, find_supported_protocol_version};
@@ -81,9 +79,13 @@ use discovery::{
     mcp_instructions, negotiate_protocol_version, server_capabilities, server_discover_result,
     server_info, with_result_type,
 };
+
 const MAX_PENDING_TASKS: usize = 64;
 const MAX_TTL_MINUTES: u64 = 24 * 60;
 const DEFAULT_TTL_MINUTES: u64 = 60;
+fn default_ttl_minutes() -> u64 {
+    DEFAULT_TTL_MINUTES
+}
 const DEFAULT_IDLE_TIMEOUT_MS: u64 = 15 * 60 * 1_000;
 const TASK_STARTUP_TIMEOUT_MS: u64 = 15_000;
 const MAX_ALLOWED_METHODS: usize = 32;
@@ -644,9 +646,7 @@ impl TaskAuthorizationServer {
             }
         };
         let elapsed = started.elapsed();
-        let profile = self.action_profile.as_deref();
-        self.performance
-            .record_tool_call(metric_name, elapsed, task_method.as_deref(), profile);
+        self.performance.record_tool_call(metric_name, elapsed);
         if let Some(method) = task_method {
             self.performance.record_task_method(&method, elapsed);
             if let Some(id) = audit_target {
@@ -1240,13 +1240,19 @@ impl TaskAuthorizationServer {
             });
             self.performance
                 .record_task_call(&method, &performance_params, &host);
-            return super::mcp_output::project_tool_result(host, None, summary, projection);
+            return action_profile::project_tool_result(
+                self.action_profile.as_deref(),
+                host,
+                None,
+                summary,
+                projection,
+            );
         }
         let response = proposal
             .session
             .as_mut()
             .expect("task session was initialized")
-            .request(method.as_str(), params)
+            .request(&method, params)
             .await;
         let response = match response {
             Ok(response) => response,
@@ -1280,16 +1286,14 @@ impl TaskAuthorizationServer {
             controls.project(&mut host)?;
         }
         if let Some(probes) = probes {
-            let start = self
-                .action_profile
-                .as_ref()
-                .map(|_| std::time::Instant::now());
+            let start = self.action_profile.as_ref().map(|_| Instant::now());
             probes.project(&mut host, response.binary_attachment.as_deref())?;
             if let (Some(profile), Some(start)) = (&self.action_profile, start) {
                 profile.record_projection(start.elapsed());
             }
         }
-        super::mcp_output::project_tool_result(
+        action_profile::project_tool_result(
+            self.action_profile.as_deref(),
             host,
             response.binary_attachment.as_deref(),
             summary,
@@ -2135,10 +2139,6 @@ fn required_string<'a>(value: &'a Value, field: &str) -> Result<&'a str, String>
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| format!("{field} must be a non-empty string"))
-}
-
-fn default_ttl_minutes() -> u64 {
-    DEFAULT_TTL_MINUTES
 }
 
 fn unix_time_millis() -> u64 {

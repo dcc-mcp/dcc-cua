@@ -552,3 +552,43 @@ fn release_instrumentation_overhead_probe() {
         );
     });
 }
+
+#[rstest]
+#[tokio::test]
+async fn record_diagnostic_phase_only_records_inside_an_enabled_request() {
+    let observer = Arc::new(RecordingObserver::default());
+    measure_request(
+        Some(observer.clone()),
+        HostTimingRequestKind::ExecuteAction,
+        async {
+            record_diagnostic_phase(
+                HostTimingPhase::PostObservationOutsideCapture,
+                Duration::from_nanos(750),
+            );
+            record_diagnostic_phase(
+                HostTimingPhase::ResponseProjection,
+                Duration::from_nanos(250),
+            );
+            Ok::<(), HostError>(())
+        },
+    )
+    .await
+    .unwrap();
+    let samples = observer.take();
+    assert_eq!(samples.len(), 1);
+    let stages = &samples[0].stages;
+    let outer = stages
+        .iter()
+        .find(|stage| stage.phase == HostTimingPhase::PostObservationOutsideCapture)
+        .unwrap();
+    assert_eq!((outer.count, outer.total_ns), (1, 750));
+    let projection = stages
+        .iter()
+        .find(|stage| stage.phase == HostTimingPhase::ResponseProjection)
+        .unwrap();
+    assert_eq!((projection.count, projection.total_ns), (1, 250));
+
+    // Outside any enabled request the helper must be a no-op.
+    record_diagnostic_phase(HostTimingPhase::ResponseProjection, Duration::from_secs(1));
+    assert!(observer.take().is_empty());
+}

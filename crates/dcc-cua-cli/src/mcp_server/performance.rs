@@ -174,13 +174,7 @@ impl McpPerformance {
         self.transport_latency_ms_max = self.transport_latency_ms_max.max(elapsed_ms);
     }
 
-    pub(crate) fn record_tool_call(
-        &mut self,
-        name: &str,
-        elapsed: Duration,
-        task_method: Option<&str>,
-        profile: Option<&super::action_profile::ActionProfile>,
-    ) {
+    pub(crate) fn record_tool_call(&mut self, name: &str, elapsed: Duration) {
         self.tool_calls_total = self.tool_calls_total.saturating_add(1);
         self.tool_latency_ms_total = self
             .tool_latency_ms_total
@@ -191,11 +185,6 @@ impl McpPerformance {
             .entry(name.to_owned())
             .or_default()
             .record(elapsed);
-        // Bind the MCP tool-call boundary to the opt-in action profile without
-        // growing the already layout-bounded `mcp_server.rs` module.
-        if let (Some(profile), Some("execute_action")) = (profile, task_method) {
-            profile.record_mcp_projection(elapsed);
-        }
     }
 
     /// `method` is a closed, sanitized Host method name, never caller payload.

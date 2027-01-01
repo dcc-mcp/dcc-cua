@@ -509,6 +509,7 @@ pub(super) async fn handle_execute_action(
                 }
             };
         }
+        let outer_started = std::time::Instant::now();
         let observe = ObserveGuard::begin(
             buddy_client,
             &session_id,
@@ -519,7 +520,6 @@ pub(super) async fn handle_execute_action(
             host.observation_mode,
             host.target_window_handle,
         );
-        let capture_started = std::time::Instant::now();
         let screenshot = timed(Phase::PostObservation, async {
             if host.observation_mode == TaskObservationMode::PixelsOnly {
                 post_action_pixels(&mut host.session).await
@@ -530,10 +530,6 @@ pub(super) async fn handle_execute_action(
             }
         })
         .await;
-        crate::timing::record_diagnostic_phase(
-            Phase::PostObservationOutsideCapture,
-            capture_started.elapsed(),
-        );
         let screenshot = host.finish_observation_sensitive_attempt(screenshot);
         drop(_yield_guard);
         if let Some(guard) = observe {
@@ -555,6 +551,10 @@ pub(super) async fn handle_execute_action(
             after_frame_digest,
             before_windows.as_deref(),
             after_windows.as_deref(),
+        );
+        crate::timing::record_diagnostic_phase(
+            Phase::PostObservationOutsideCapture,
+            outer_started.elapsed(),
         );
         return match screenshot {
             Ok(screenshot) => {
