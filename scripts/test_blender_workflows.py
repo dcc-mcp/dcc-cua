@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
+from unittest.mock import patch
 
 from test_owned_workflow_e2e import attest, client, structured
 
@@ -222,6 +224,27 @@ def initial_snapshot(call, pid, window, report):
     return snapshot
 
 
+def pre_input_focus_failure(failure):
+    """Identify an AX focus refusal that occurred before any input dispatch.
+
+    The host marks a step as attempted once dispatch starts, and it reports
+    `input_sent: "unknown"` when the local AX focus check fails after that
+    mark without ever delivering an event. A genuine post-dispatch focus loss
+    is either `input_sent: true` or reports a completion-unknown phase.
+    """
+    if (
+        failure.get("code") != "target_unavailable"
+        or failure.get("reason") != "the exact macOS window lacks AX focus"
+        or failure.get("input_sent") in (True, "true")
+    ):
+        return False
+    if failure.get("input_sent") in (None, "not_sent", False, "unknown"):
+        return failure.get("completion") != "unknown" or failure.get(
+            "recovery_reason"
+        ) == "the exact macOS window lacks AX focus"
+    return False
+
+
 def first_click_with_readiness_retry(
     call, pid, window, snapshot, viewport_fraction, report
 ):
@@ -251,15 +274,7 @@ def first_click_with_readiness_retry(
             )
         except RuntimeError:
             failure = report.get("tool_failure") or {}
-            retryable = (
-                sys.platform == "darwin"
-                and failure.get("code") == "target_unavailable"
-                and failure.get("reason") == "the exact macOS window lacks AX focus"
-                # The initial focus check has no dispatch receipt. Once dispatch
-                # starts, the runtime reports not_sent or unknown explicitly.
-                and failure.get("input_sent") in (None, "not_sent", False)
-                and failure.get("action_attempted") is not True
-            )
+            retryable = sys.platform == "darwin" and pre_input_focus_failure(failure)
             if not retryable or attempt == 3:
                 raise
             failures.append(dict(failure, attempt=attempt))
@@ -596,3 +611,112 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+if __name__ != "__main__":
+    from test_owned_workflow_e2e import attest, client, structured
+
+
+class FocusReadinessTests(unittest.TestCase):
+    def test_pre_dispatch_ax_focus_refusal_is_retryable(self):
+        # Exact receipt captured when the local AX focus check rejects a click
+        # after the host marked the step as dispatched but before any input.
+        self.assertTrue(pre_input_focus_failure({
+            "code": "target_unavailable",
+            "reason": "the exact macOS window lacks AX focus",
+            "action_attempted": True,
+            "input_sent": "unknown",
+            "completion": "unknown",
+            "recovery_reason": "the exact macOS window lacks AX focus",
+        }))
+        for receipt in (
+            {"code": "target_unavailable", "reason": "the exact macOS window lacks AX focus"},
+            {"code": "target_unavailable", "reason": "the exact macOS window lacks AX focus",
+             "action_attempted": False, "input_sent": "not_sent"},
+        ):
+            self.assertTrue(pre_input_focus_failure(receipt))
+
+    def test_post_dispatch_or_unrelated_failures_are_not_retryable(self):
+        base = {"code": "target_unavailable", "reason": "the exact macOS window lacks AX focus"}
+        for override in (
+            {"input_sent": True},
+            {"completion": "unknown"},
+            {"code": "target_unavailable", "reason": "the exact macOS foreground window must be unobscured"},
+            {"code": "stale_observation", "reason": "macOS input observation changed"},
+        ):
+            with self.subTest(override=override):
+                self.assertFalse(pre_input_focus_failure(dict(base, **override)))
+
+    def test_first_click_retries_unknown_pre_input_focus_refusal_with_fresh_snapshot(self):
+        report = {"calls": []}
+        snapshots = [
+            {"observation_id": f"obs-{i}", "observation": {
+                "process_id": 101, "window_handle": 29,
+                "width": 700, "height": 508,
+                "capture_provenance": {"exact_ax_focus": True, "input_exposure": "exposed"},
+            }}
+            for i in (1, 2)
+        ]
+        snapshot_calls = []
+        click_calls = []
+
+        def call(method, params):
+            if method == "snapshot":
+                snapshot_calls.append(params)
+                return snapshots[len(snapshot_calls) - 1]
+            click_calls.append(params)
+            if len(click_calls) == 1:
+                report["tool_failure"] = {
+                    "code": "target_unavailable",
+                    "reason": "the exact macOS window lacks AX focus",
+                    "action_attempted": True,
+                    "input_sent": "unknown",
+                    "completion": "unknown",
+                    "recovery_reason": "the exact macOS window lacks AX focus",
+                }
+                raise RuntimeError("execute_action failed: target_unavailable (the exact macOS window lacks AX focus)")
+            return {"status": "succeeded", "post_snapshot": {"observation": snapshots[1]["observation"]}}
+
+        with patch.object(sys, "platform", "darwin"), patch("time.sleep"), patch(
+            "test_blender_workflows.initial_snapshot", return_value=snapshots[1]
+        ) as refresh:
+            result = first_click_with_readiness_retry(
+                call, 101, 29, snapshots[0], (0.5, 0.5), report
+            )
+        self.assertEqual(result["status"], "succeeded")
+        refresh.assert_called_once_with(call, 101, 29, report)
+        self.assertEqual(len(click_calls), 2)
+        self.assertEqual(click_calls[1]["observation_id"], "obs-2")
+        self.assertEqual(report["input_readiness_attempts"], 2)
+        self.assertEqual(len(report["input_readiness_failures"]), 1)
+        self.assertNotIn("tool_failure", report)
+
+    def test_exhausted_readiness_retries_keep_the_last_failure(self):
+        report = {"calls": []}
+        failure = {
+            "code": "target_unavailable",
+            "reason": "the exact macOS window lacks AX focus",
+            "action_attempted": True,
+            "input_sent": "unknown",
+            "completion": "unknown",
+            "recovery_reason": "the exact macOS window lacks AX focus",
+        }
+        snapshot = {"observation_id": "obs-1", "observation": {
+            "process_id": 101, "window_handle": 29, "width": 700, "height": 508,
+            "capture_provenance": {"exact_ax_focus": True, "input_exposure": "exposed"},
+        }}
+        calls = []
+
+        def call(method, params):
+            if method == "snapshot":
+                return snapshot
+            calls.append(params)
+            report["tool_failure"] = dict(failure)
+            raise RuntimeError("execute_action failed: target_unavailable (the exact macOS window lacks AX focus)")
+
+        with patch.object(sys, "platform", "darwin"), patch("time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "the exact macOS window lacks AX focus"):
+                first_click_with_readiness_retry(call, 101, 29, snapshot, (0.5, 0.5), report)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(report["input_readiness_failures"]), 2)
+        self.assertEqual(report["tool_failure"], failure)
