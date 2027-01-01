@@ -89,6 +89,15 @@ mod fallback {
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
+    pub enum WindowsPointerButton {
+        #[default]
+        Left,
+        Right,
+        Middle,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
     pub enum CoordinateSpace {
         #[default]
         Window,
@@ -125,6 +134,33 @@ mod fallback {
     #[derive(Clone, Debug, Serialize, Deserialize)]
     #[serde(tag = "action", rename_all = "snake_case")]
     pub enum NativeAction {
+        PointerDown {
+            x: i32,
+            y: i32,
+            #[serde(default)]
+            space: CoordinateSpace,
+            #[serde(default)]
+            button: Option<WindowsPointerButton>,
+            #[serde(default)]
+            pacing: Option<PointerPacing>,
+        },
+        PointerMoveRaw {
+            x: i32,
+            y: i32,
+            #[serde(default)]
+            space: CoordinateSpace,
+        },
+        PointerUp {
+            #[serde(default)]
+            button: Option<WindowsPointerButton>,
+        },
+        KeyDown {
+            key: String,
+        },
+        KeyUp {
+            key: String,
+        },
+        ReleaseAllHeld,
         Activate,
     }
 

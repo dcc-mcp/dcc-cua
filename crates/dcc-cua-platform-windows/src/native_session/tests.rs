@@ -63,3 +63,37 @@ fn crop_bgra_to_bounds_aligns_print_window_pixels_to_dwm_frame() {
     // Disjoint bounds must return None.
     assert!(crop_bgra_to_bounds(&src, src_w, src_h, [60, 80, 10, 6], [500, 500, 4, 4]).is_none());
 }
+
+#[rstest]
+fn streaming_native_actions_roundtrip_serde() {
+    let actions = vec![
+        NativeAction::PointerDown {
+            x: 320,
+            y: 240,
+            space: CoordinateSpace::Window,
+            button: Some(WindowsPointerButton::Left),
+            pacing: Some(PointerPacing::Fast),
+        },
+        NativeAction::PointerMoveRaw {
+            x: 410,
+            y: 265,
+            space: CoordinateSpace::Window,
+        },
+        NativeAction::PointerUp {
+            button: Some(WindowsPointerButton::Left),
+        },
+        NativeAction::KeyDown {
+            key: "Space".to_owned(),
+        },
+        NativeAction::KeyUp {
+            key: "Space".to_owned(),
+        },
+        NativeAction::ReleaseAllHeld,
+    ];
+    for action in actions {
+        let json = serde_json::to_string(&action).expect("serialize streaming NativeAction");
+        let parsed: NativeAction =
+            serde_json::from_str(&json).expect("deserialize streaming NativeAction");
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
+    }
+}

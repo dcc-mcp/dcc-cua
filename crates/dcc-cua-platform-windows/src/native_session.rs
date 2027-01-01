@@ -33,22 +33,11 @@ use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_MOVE_NOCOALESCE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_ESCAPE,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
 
 use crate::contracts::{UiaTarget, WindowsPointerButton};
-use crate::input::{cursor_position, keyboard_input, modifier_virtual_key, virtual_key};
-use crate::pointer_observer::{
-    PointerActivityKind, WindowsPointerObserver, controller_pointer_provenance_tag,
-};
+use crate::input::{cursor_position, modifier_virtual_key, virtual_key};
+use crate::pointer_observer::{PointerActivityKind, WindowsPointerObserver};
 use crate::print_window::capture_print_window;
 use crate::trajectory::{
     HighResSleeper, KeyboardCadence, PointerPacing, TrajectoryEvent, TrajectoryPhase,
@@ -559,6 +548,42 @@ pub enum NativeAction {
         #[serde(default)]
         cadence: Option<KeyboardCadence>,
     },
+    /// Move to `(x, y)` and press `button` down without releasing yet, for
+    /// closed-loop visual-servo dragging or continuous viewport scrubbing.
+    /// Automatically released on `PointerUp`, `ReleaseAllHeld`, or session drop.
+    PointerDown {
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        space: CoordinateSpace,
+        #[serde(default)]
+        button: Option<WindowsPointerButton>,
+        #[serde(default)]
+        pacing: Option<PointerPacing>,
+    },
+    /// Sub-millisecond streaming pointer step (`< 0.1 ms`, zero flight sleep)
+    /// preserving any held button state and emitting live `TrajectoryEvent`s.
+    PointerMoveRaw {
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        space: CoordinateSpace,
+    },
+    /// Immediately release a previously held pointer button.
+    PointerUp {
+        #[serde(default)]
+        button: Option<WindowsPointerButton>,
+    },
+    /// Press and hold a single key until `KeyUp` / `ReleaseAllHeld` / session drop.
+    KeyDown {
+        key: String,
+    },
+    /// Release a previously held single key.
+    KeyUp {
+        key: String,
+    },
+    /// Unconditionally release all session-held buttons and keys.
+    ReleaseAllHeld,
     Activate,
 }
 
@@ -617,6 +642,8 @@ pub struct NativeSession {
     self_escape_held: Arc<AtomicUsize>,
     trusted_pids: HashSet<u32>,
     trusted_hwnds: HashSet<u64>,
+    held_buttons: Vec<WindowsPointerButton>,
+    held_keys: Vec<u16>,
 }
 
 // SAFETY: `NativeSession` exclusively owns its WGC/D3D11 capture handle and
@@ -679,6 +706,8 @@ impl NativeSession {
             self_escape_held,
             trusted_pids,
             trusted_hwnds,
+            held_buttons: Vec::new(),
+            held_keys: Vec::new(),
         })
     }
 
@@ -789,14 +818,14 @@ impl NativeSession {
         let bounds = window_physical_bounds(raw_hwnd)
             .ok_or_else(|| NativeSessionError::CaptureFailed("window bounds unavailable".into()))?;
         let dpi = unsafe { GetDpiForWindow(raw_hwnd) }.max(96);
-        let timeout = Duration::from_millis(u64::from(timeout_ms.clamp(16, 2000)));
+        let timeout = Duration::from_millis(u64::from(timeout_ms.clamp(4, 2000)));
 
         // Fast path 1: persistent WGC frame pool (already warmed, ~2–12 ms!).
         // When we already have a cached frame, poll at most one 60Hz VSync slice
-        // (18 ms) for new compositor damage so static windows return immediately.
+        // (16 ms) for new compositor damage so static windows return immediately.
         if let Some(wgc) = self.wgc.as_mut() {
             let poll_timeout = if self.last_frame.is_some() {
-                timeout.min(Duration::from_millis(18))
+                timeout.min(Duration::from_millis(16))
             } else {
                 timeout
             };
@@ -934,8 +963,65 @@ impl NativeSession {
                 error: (!fg).then(|| "window did not reach foreground".into()),
             });
         }
+        if matches!(action, NativeAction::ReleaseAllHeld) {
+            let sent = self.release_session_held();
+            return Ok(NativeActionResult {
+                ok: true,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                events_sent: sent,
+                final_point: None,
+                human_interrupted: false,
+                focus_lost: false,
+                error: None,
+            });
+        }
+        if let NativeAction::PointerUp { button } = action {
+            let button = button.unwrap_or(WindowsPointerButton::Left);
+            let sent = self.release_session_button(button);
+            let pos = cursor_position().ok();
+            if let Some((px, py)) = pos {
+                emit(
+                    sink,
+                    TrajectoryEvent {
+                        x: px,
+                        y: py,
+                        phase: TrajectoryPhase::ReleaseUp,
+                        button_down: 0,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    },
+                );
+            }
+            return Ok(NativeActionResult {
+                ok: true,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                events_sent: sent,
+                final_point: pos.map(|(x, y)| [x, y]),
+                human_interrupted: false,
+                focus_lost: false,
+                error: None,
+            });
+        }
+        if let NativeAction::KeyUp { key } = action {
+            let vks = resolve_chord_vks(std::slice::from_ref(key))?;
+            let mut sent = 0u32;
+            for vk in vks {
+                sent += self.release_session_key(vk);
+            }
+            return Ok(NativeActionResult {
+                ok: true,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                events_sent: sent,
+                final_point: None,
+                human_interrupted: false,
+                focus_lost: false,
+                error: None,
+            });
+        }
 
-        self.check_ready_for_input()?;
+        if let Err(err) = self.check_ready_for_input() {
+            let _ = self.release_session_held();
+            return Err(err);
+        }
         let bounds = window_physical_bounds(HWND(self.hwnd as usize as *mut _))
             .ok_or_else(|| NativeSessionError::InvalidTarget("window bounds unavailable".into()))?;
 
@@ -1244,7 +1330,125 @@ impl NativeSession {
                     error: None,
                 })
             }
-            NativeAction::Activate => unreachable!("handled above"),
+            NativeAction::PointerDown {
+                x,
+                y,
+                space,
+                button,
+                pacing,
+            } => {
+                let target = resolve_point(*x, *y, *space, bounds)?;
+                self.check_point_unoccluded(target)?;
+                let button = button.unwrap_or(WindowsPointerButton::Left);
+                let pacing = pacing.unwrap_or(self.config.pacing);
+                let mut sent =
+                    self.fly_to(target, pacing, TrajectoryPhase::Approach, started, sink)?;
+                self.abort_check()?;
+                self.check_point_unoccluded(target)?;
+                sent += send_mouse_button(button, true)?;
+                if !self.held_buttons.contains(&button) {
+                    self.held_buttons.push(button);
+                }
+                emit(
+                    sink,
+                    TrajectoryEvent {
+                        x: target.0,
+                        y: target.1,
+                        phase: TrajectoryPhase::PressDown,
+                        button_down: 1,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    },
+                );
+                Ok(NativeActionResult {
+                    ok: true,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    events_sent: sent,
+                    final_point: Some([target.0, target.1]),
+                    human_interrupted: false,
+                    focus_lost: false,
+                    error: None,
+                })
+            }
+            NativeAction::PointerMoveRaw { x, y, space } => {
+                let target = resolve_point(*x, *y, *space, bounds)?;
+                if let Err(err) = self.check_point_unoccluded(target) {
+                    let _ = self.release_session_held();
+                    return Err(err);
+                }
+                let sent = send_absolute_move_nocoalesce(target.0, target.1)?;
+                let down = u8::from(!self.held_buttons.is_empty());
+                emit(
+                    sink,
+                    TrajectoryEvent {
+                        x: target.0,
+                        y: target.1,
+                        phase: if down != 0 {
+                            TrajectoryPhase::DragMove
+                        } else {
+                            TrajectoryPhase::Hover
+                        },
+                        button_down: down,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    },
+                );
+                Ok(NativeActionResult {
+                    ok: true,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    events_sent: sent,
+                    final_point: Some([target.0, target.1]),
+                    human_interrupted: false,
+                    focus_lost: false,
+                    error: None,
+                })
+            }
+            NativeAction::KeyDown { key } => {
+                let vks = resolve_chord_vks(std::slice::from_ref(key))?;
+                let mut sent = 0u32;
+                for &vk in &vks {
+                    self.abort_check()?;
+                    let is_escape = (vk & 0xff) == VK_ESCAPE;
+                    if is_escape {
+                        self.self_escape_held.fetch_add(1, Ordering::AcqRel);
+                    }
+                    match send_key(vk, false) {
+                        Ok(n) => {
+                            sent += n;
+                            if !self.held_keys.contains(&vk) {
+                                self.held_keys.push(vk);
+                            }
+                        }
+                        Err(err) => {
+                            if is_escape {
+                                self.self_escape_held.fetch_sub(1, Ordering::AcqRel);
+                            }
+                            return Err(err);
+                        }
+                    }
+                }
+                emit(
+                    sink,
+                    TrajectoryEvent {
+                        x: bounds[0] + bounds[2] / 2,
+                        y: bounds[1] + bounds[3] / 2,
+                        phase: TrajectoryPhase::KeyPress,
+                        button_down: 0,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    },
+                );
+                Ok(NativeActionResult {
+                    ok: true,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    events_sent: sent,
+                    final_point: None,
+                    human_interrupted: false,
+                    focus_lost: false,
+                    error: None,
+                })
+            }
+            NativeAction::PointerUp { .. }
+            | NativeAction::KeyUp { .. }
+            | NativeAction::ReleaseAllHeld
+            | NativeAction::Activate => unreachable!("handled above"),
         }
     }
 
@@ -1549,10 +1753,52 @@ impl NativeSession {
             Err(self.abort_error())
         }
     }
+    fn release_session_button(&mut self, btn: WindowsPointerButton) -> u32 {
+        if let Some(pos) = self.held_buttons.iter().rposition(|&b| b == btn) {
+            self.held_buttons.remove(pos);
+        }
+        send_mouse_button(btn, false).unwrap_or(0)
+    }
+
+    fn release_session_key(&mut self, vk: u16) -> u32 {
+        let mut sent = 0u32;
+        let was_held = if let Some(pos) = self.held_keys.iter().rposition(|&k| k == vk) {
+            self.held_keys.remove(pos);
+            true
+        } else {
+            false
+        };
+        if let Ok(n) = send_key(vk, true) {
+            sent += n;
+        }
+        if was_held && (vk & 0xff) == VK_ESCAPE {
+            self.self_escape_held.fetch_sub(1, Ordering::AcqRel);
+        }
+        sent
+    }
+
+    fn release_session_held(&mut self) -> u32 {
+        let mut sent = 0u32;
+        while let Some(btn) = self.held_buttons.pop() {
+            if let Ok(n) = send_mouse_button(btn, false) {
+                sent += n;
+            }
+        }
+        while let Some(vk) = self.held_keys.pop() {
+            if let Ok(n) = send_key(vk, true) {
+                sent += n;
+            }
+            if (vk & 0xff) == VK_ESCAPE {
+                self.self_escape_held.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        sent
+    }
 }
 
 impl Drop for NativeSession {
     fn drop(&mut self) {
+        let _ = self.release_session_held();
         if let Some(mut obs) = self.pointer_observer.take() {
             obs.stop();
         }
@@ -1827,128 +2073,10 @@ fn resolve_chord_vks(keys: &[String]) -> Result<Vec<u16>, NativeSessionError> {
     Ok(out)
 }
 
-fn send_absolute_move_nocoalesce(x: i32, y: i32) -> Result<u32, NativeSessionError> {
-    let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
-    let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
-    let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1);
-    let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(1);
-    let nx = (((i64::from(x - vx) * 65535) + i64::from(vw / 2))
-        / i64::from(vw.saturating_sub(1).max(1)))
-    .clamp(0, 65535) as i32;
-    let ny = (((i64::from(y - vy) * 65535) + i64::from(vh / 2))
-        / i64::from(vh.saturating_sub(1).max(1)))
-    .clamp(0, 65535) as i32;
-    let input = INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx: nx,
-                dy: ny,
-                mouseData: 0,
-                dwFlags: MOUSEEVENTF_MOVE
-                    | MOUSEEVENTF_ABSOLUTE
-                    | MOUSEEVENTF_VIRTUALDESK
-                    | MOUSEEVENTF_MOVE_NOCOALESCE,
-                time: 0,
-                dwExtraInfo: controller_pointer_provenance_tag(),
-            },
-        },
-    };
-    send_inputs(&[input])
-}
-
-fn send_mouse_button(button: WindowsPointerButton, down: bool) -> Result<u32, NativeSessionError> {
-    let flags = match (button, down) {
-        (WindowsPointerButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
-        (WindowsPointerButton::Left, false) => MOUSEEVENTF_LEFTUP,
-        (WindowsPointerButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
-        (WindowsPointerButton::Right, false) => MOUSEEVENTF_RIGHTUP,
-        (WindowsPointerButton::Middle, true) => MOUSEEVENTF_MIDDLEDOWN,
-        (WindowsPointerButton::Middle, false) => MOUSEEVENTF_MIDDLEUP,
-    };
-    let input = INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx: 0,
-                dy: 0,
-                mouseData: 0,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: controller_pointer_provenance_tag(),
-            },
-        },
-    };
-    send_inputs(&[input])
-}
-
-fn send_mouse_wheel(delta: i32, horizontal: bool) -> Result<u32, NativeSessionError> {
-    let input = INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx: 0,
-                dy: 0,
-                mouseData: delta as u32,
-                dwFlags: if horizontal {
-                    MOUSEEVENTF_HWHEEL
-                } else {
-                    MOUSEEVENTF_WHEEL
-                },
-                time: 0,
-                dwExtraInfo: controller_pointer_provenance_tag(),
-            },
-        },
-    };
-    send_inputs(&[input])
-}
-
-fn send_key(vk: u16, up: bool) -> Result<u32, NativeSessionError> {
-    let input = keyboard_input(vk, up);
-    send_inputs(&[input])
-}
-
-fn send_unicode_unit(unit: u16) -> Result<u32, NativeSessionError> {
-    let down = INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: 0,
-                wScan: unit,
-                dwFlags: KEYEVENTF_UNICODE,
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    };
-    let up = INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: 0,
-                wScan: unit,
-                dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    };
-    send_inputs(&[down, up])
-}
-
-fn send_inputs(inputs: &[INPUT]) -> Result<u32, NativeSessionError> {
-    let count = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
-    let inserted =
-        unsafe { SendInput(count, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
-    if inserted == count {
-        Ok(inserted)
-    } else {
-        Err(NativeSessionError::InputFailed(format!(
-            "SendInput inserted {inserted}/{count}: {}",
-            std::io::Error::last_os_error()
-        )))
-    }
-}
+mod send_input;
+use send_input::{
+    send_absolute_move_nocoalesce, send_key, send_mouse_button, send_mouse_wheel, send_unicode_unit,
+};
 
 #[cfg(test)]
 mod tests;
