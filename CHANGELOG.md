@@ -1,5 +1,46 @@
 # Changelog
 
+## [1.38.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.37.1...v1.38.0) (2027-01-01)
+
+
+### Features
+
+* **cursor:** pin and dynamically validate shared Buddy cursor contract ([d64f835](https://github.com/dcc-mcp/dcc-cua/commit/d64f8354b8e078d38a2130bf40d7e42e027430e8))
+* **cursor:** pin and validate shared Buddy cursor contract ([e02af47](https://github.com/dcc-mcp/dcc-cua/commit/e02af4759750049111136a5ef09541651a9da2d7))
+* pause CUA on human pointer takeover ([#723](https://github.com/dcc-mcp/dcc-cua/issues/723)) ([eced690](https://github.com/dcc-mcp/dcc-cua/commit/eced6906a23ead7e27a62b8bcfee8c57fe9a5646))
+* **perception:** add opt-in scoped observation and event primitives ([#720](https://github.com/dcc-mcp/dcc-cua/issues/720)) ([5be6d79](https://github.com/dcc-mcp/dcc-cua/commit/5be6d79c2445cb299aecbcf87994fefd4c682b97))
+* **sdk,windows:** add in-process NativeSession DLL API, smooth Hermite trajectories, and multi-language SDK bindings ([07d56ed](https://github.com/dcc-mcp/dcc-cua/commit/07d56edfabf45f4a35ebeab4f2ef1fccad03224e))
+* **sdk,windows:** in-process NativeSession DLL API, smooth trajectories, and Python/C++/Node.js bindings ([7c52b16](https://github.com/dcc-mcp/dcc-cua/commit/7c52b16f705651b270deff06c72b1652d7f3aa18))
+* **sdk:** expose authorized session capabilities in C ABI ([#731](https://github.com/dcc-mcp/dcc-cua/issues/731)) ([1a4e133](https://github.com/dcc-mcp/dcc-cua/commit/1a4e133436e3538f5923291f6469af6443ffe3ca))
+* **windows,sdk:** add streaming pointer/key reflex primitives and 4ms frame clamp ([#744](https://github.com/dcc-mcp/dcc-cua/issues/744)) ([770a8e0](https://github.com/dcc-mcp/dcc-cua/commit/770a8e071f4113b09c0fd827f868157ac86c7d73))
+* **windows,sdk:** resolve Start Menu .lnk targets, reparent launched apps to explorer.exe, and add Start Menu launcher fallback ([#737](https://github.com/dcc-mcp/dcc-cua/issues/737)) ([6e52ed4](https://github.com/dcc-mcp/dcc-cua/commit/6e52ed4c5ccf3a88befa7a86435be04416dbd708))
+
+
+### Bug Fixes
+
+* bind takeover evidence to the session ([99e1b6f](https://github.com/dcc-mcp/dcc-cua/commit/99e1b6f828d16bcf607596c35823b83790fcaa74))
+* **cursor:** tighten role kind, pin parity, and takeover sentinel validation ([711f2df](https://github.com/dcc-mcp/dcc-cua/commit/711f2dffcf66b40cee4190bf004030bbf961a9b2))
+* deduplicate DCC Buddy takeover feedback ([#725](https://github.com/dcc-mcp/dcc-cua/issues/725)) ([ba6e04c](https://github.com/dcc-mcp/dcc-cua/commit/ba6e04c13a29e6200943dcfbfce2d5f9e9885db2))
+* **e2e:** match invalid_request wire code on active resume_session ([ac58a03](https://github.com/dcc-mcp/dcc-cua/commit/ac58a0362add3746e28e4640049c177e5aa790fb))
+* grant exact foreground activation before focus attach ([43ac294](https://github.com/dcc-mcp/dcc-cua/commit/43ac29452bb050d073ce710c938ea70be71c4231))
+* **host,cli,e2e:** harden takeover lease cleanup and resume handoff ([4852ab9](https://github.com/dcc-mcp/dcc-cua/commit/4852ab999a80a7e45f46e77eee6c14db2df72097))
+* **host,cli:** resolve handoff review findings and linux dead-code lint ([db4cd39](https://github.com/dcc-mcp/dcc-cua/commit/db4cd399e07386a338ac0056235d9ab71fe6f121))
+* **host:** satisfy rust layout gate in human_takeover ([d3d67ad](https://github.com/dcc-mcp/dcc-cua/commit/d3d67ad681b8b069edca1ccaf31a0aa17a946b42))
+* isolate human takeover in CI without weakening defaults ([14556b5](https://github.com/dcc-mcp/dcc-cua/commit/14556b55f9f7abaeb18b42c048a65ebfe0adc83d))
+* **perception:** deserialize capabilities from owned JSON ([5589f0d](https://github.com/dcc-mcp/dcc-cua/commit/5589f0d060d7d8cbc9cae82d09a85f73ad8f149e))
+* **perception:** gate optional feature in CI and widen event key bound ([35b07a4](https://github.com/dcc-mcp/dcc-cua/commit/35b07a40b5d989e3b358ee7dfe3ad524c599219b))
+* require an explicit CI takeover opt out ([3764873](https://github.com/dcc-mcp/dcc-cua/commit/3764873d4eec0e262b6f2db43d249f3e4dd20a00))
+* require confirmed human input handoff ([a3e155f](https://github.com/dcc-mcp/dcc-cua/commit/a3e155f83db18aa73d8a98599cdd2358e29478a6))
+* **sdk,windows:** balance Escape drop, preserve stroke turns, keep Escape polling, and drop redundant deferred close ([5474f00](https://github.com/dcc-mcp/dcc-cua/commit/5474f00aed96b15c78c272230e4f71632378de25))
+* **sdk,windows:** resolve callback UAF/deadlock, trajectory clamp panic, and TOCTOU safety findings ([a00f561](https://github.com/dcc-mcp/dcc-cua/commit/a00f561d3b69687cd20684e1a0ce750f3722376a))
+* **takeover:** keep paused and desktop handoffs recoverable ([912661e](https://github.com/dcc-mcp/dcc-cua/commit/912661edccd0d5aa944f814ca7f891d78037375f))
+* **takeover:** track pointer activity and fail fast in StoppedLatched ([a15ea80](https://github.com/dcc-mcp/dcc-cua/commit/a15ea8058b5a007df67c8e42a90ad6b5f8c72e88))
+* **windows:** crop PrintWindow fallback to DWM bounds and recheck stroke waypoints ([2220c8c](https://github.com/dcc-mcp/dcc-cua/commit/2220c8cb22622378b1b90bc55f7bccf0e3c42383))
+* **windows:** gate Duration/Instant imports in trajectory.rs to cfg(windows) ([da24a91](https://github.com/dcc-mcp/dcc-cua/commit/da24a91aaf26e648be688129fa676c0fcc25ef98))
+* **windows:** keep capture-excluded non-companion overlays fail-closed ([#739](https://github.com/dcc-mcp/dcc-cua/issues/739)) ([f9cc14c](https://github.com/dcc-mcp/dcc-cua/commit/f9cc14c5fdbe149aa658cf7c30cddb0678d0f4ac)), closes [#741](https://github.com/dcc-mcp/dcc-cua/issues/741)
+* **windows:** verify click-through WS_EX_LAYERED|WS_EX_TRANSPARENT overlays with WindowFromPoint ([bc6013c](https://github.com/dcc-mcp/dcc-cua/commit/bc6013c8119a0d8b96e758d27162af710723b500))
+* **windows:** verify clicks and drag paths under SkyDive-style overlays ([#727](https://github.com/dcc-mcp/dcc-cua/issues/727)) ([a3c4a88](https://github.com/dcc-mcp/dcc-cua/commit/a3c4a8839b48ece7fa10b82a9669c3db08e7e76a))
+
 ## [1.37.1](https://github.com/dcc-mcp/dcc-cua/compare/v1.37.0...v1.37.1) (2026-12-30)
 
 
