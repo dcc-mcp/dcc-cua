@@ -25,7 +25,7 @@ async fn metrics_report_bounded_per_task_method_latency_without_payloads() {
 #[rstest]
 fn metrics_bucket_task_method_latency_without_retaining_individual_samples() {
     let mut metrics = McpPerformance::new();
-    metrics.record_tool_call("start_task", Duration::from_millis(900));
+    metrics.record_tool_call("start_task", Duration::from_millis(900), None, None);
     for ms in [20, 25, 26, 5100] {
         metrics.record_task_method("browser_snapshot", Duration::from_millis(ms));
     }

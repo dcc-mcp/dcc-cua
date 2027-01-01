@@ -74,7 +74,6 @@ use super::connection_diagnostics::{
 use performance::McpPerformance;
 
 const PERFORMANCE_RESOURCE_URI: &str = "dcc-cua://connection/metrics";
-
 #[allow(unused_imports)]
 use discovery::SUPPORTED_PROTOCOL_VERSIONS;
 pub(crate) use discovery::{LATEST_PROTOCOL_VERSION, find_supported_protocol_version};
@@ -645,12 +644,9 @@ impl TaskAuthorizationServer {
             }
         };
         let elapsed = started.elapsed();
-        if let Some(profile) = &self.action_profile
-            && task_method.as_deref() == Some("execute_action")
-        {
-            profile.record_mcp_projection(elapsed);
-        }
-        self.performance.record_tool_call(metric_name, elapsed);
+        let profile = self.action_profile.as_deref();
+        self.performance
+            .record_tool_call(metric_name, elapsed, task_method.as_deref(), profile);
         if let Some(method) = task_method {
             self.performance.record_task_method(&method, elapsed);
             if let Some(id) = audit_target {
