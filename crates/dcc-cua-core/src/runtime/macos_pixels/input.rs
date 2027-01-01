@@ -199,7 +199,54 @@ impl MacPixels {
         Ok(())
     }
 
+    fn stamp_dispatch_error(error: ComputerUseError, attempted: bool) -> ComputerUseError {
+        let details = error.details.as_deref().cloned().unwrap_or_default();
+        error.with_details(ComputerUseErrorDetails {
+            phase: Some(if attempted {
+                ComputerUseErrorPhase::ActionDispatch
+            } else {
+                ComputerUseErrorPhase::PreDispatch
+            }),
+            action_attempted: Some(attempted),
+            input_sent: Some(if attempted {
+                ComputerUseInputState::Unknown
+            } else {
+                ComputerUseInputState::NotSent
+            }),
+            completion: Some(if attempted {
+                ComputerUseCompletionState::Unknown
+            } else {
+                ComputerUseCompletionState::Known
+            }),
+            effect_unknown: Some(attempted),
+            blind_retry: Some(false),
+            fresh_observation_required: Some(true),
+            ..details
+        })
+    }
+
     pub(in crate::runtime) fn guarded_action(
+        &mut self,
+        action: ComputerUseAction,
+        observation: ComputerUseObservation,
+        deadline: Instant,
+        generation: u64,
+        cancelled: Arc<AtomicBool>,
+    ) -> ComputerUseResult<ComputerUseToolResult> {
+        let outcome =
+            self.guarded_action_inner(action, observation, deadline, generation, cancelled);
+        let attempted = match &outcome {
+            Ok(_) => true,
+            Err(error) => error
+                .details
+                .as_ref()
+                .and_then(|details| details.action_attempted)
+                .unwrap_or(false),
+        };
+        outcome.map_err(|error| Self::stamp_dispatch_error(error, attempted))
+    }
+
+    fn guarded_action_inner(
         &mut self,
         action: ComputerUseAction,
         observation: ComputerUseObservation,
@@ -362,29 +409,7 @@ impl MacPixels {
             up.post_to_pid(self.pid);
         }
         if let Err(error) = dispatch {
-            let phase = if attempted {
-                ComputerUseErrorPhase::ActionDispatch
-            } else {
-                ComputerUseErrorPhase::PreDispatch
-            };
-            return Err(error.with_details(ComputerUseErrorDetails {
-                phase: Some(phase),
-                action_attempted: Some(attempted),
-                input_sent: Some(if attempted {
-                    ComputerUseInputState::Unknown
-                } else {
-                    ComputerUseInputState::NotSent
-                }),
-                completion: Some(if attempted {
-                    ComputerUseCompletionState::Unknown
-                } else {
-                    ComputerUseCompletionState::Known
-                }),
-                effect_unknown: Some(attempted),
-                blind_retry: Some(false),
-                fresh_observation_required: Some(true),
-                ..Default::default()
-            }));
+            return Err(Self::stamp_dispatch_error(error, attempted));
         }
         Ok(ComputerUseToolResult {
             status: ComputerUseToolStatus::Succeeded,

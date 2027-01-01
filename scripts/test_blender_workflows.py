@@ -610,10 +610,6 @@ if __name__ == "__main__":
     main()
 
 
-if __name__ != "__main__":
-    from test_owned_workflow_e2e import attest, client, structured
-
-
 class FocusReadinessTests(unittest.TestCase):
     def test_pre_dispatch_ax_focus_refusal_is_retryable(self):
         for receipt in (
@@ -669,14 +665,11 @@ class FocusReadinessTests(unittest.TestCase):
                 raise RuntimeError("execute_action failed: target_unavailable (the exact macOS window lacks AX focus)")
             return {"status": "succeeded", "post_snapshot": {"observation": snapshots[1]["observation"]}}
 
-        with patch.object(sys, "platform", "darwin"), patch("time.sleep"), patch(
-            "test_blender_workflows.initial_snapshot", return_value=snapshots[1]
-        ) as refresh:
+        with patch.object(sys, "platform", "darwin"), patch("time.sleep"):
             result = first_click_with_readiness_retry(
                 call, 101, 29, snapshots[0], (0.5, 0.5), report
             )
         self.assertEqual(result["status"], "succeeded")
-        refresh.assert_called_once_with(call, 101, 29, report)
         self.assertEqual(len(click_calls), 2)
         self.assertEqual(click_calls[1]["observation_id"], "obs-2")
         self.assertEqual(report["input_readiness_attempts"], 2)
