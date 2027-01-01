@@ -48,11 +48,13 @@ pub enum HostTimingPhase {
     PublicationTarget,
     PublicationCapture,
     /// Opt-in diagnostic outer bound for the post-action observation stage,
-    /// including capture, verification and response packaging. Overlaps
-    /// `PostObservation` and `Verification`; never additive with either.
+    /// including capture and verification, ending before Host response
+    /// packaging. Overlaps `PostObservation` and `Verification`; never
+    /// additive with either.
     PostObservationOuter,
-    /// Opt-in diagnostic bound for Host response packaging, including snapshot
-    /// observation recording and remote lease renewal.
+    /// Opt-in diagnostic bound for response packaging, including snapshot
+    /// observation recording and remote lease renewal. Recorded once by Host
+    /// and once by MCP on a successful full-screenshot `execute_action`.
     ResponseProjection,
 }
 
