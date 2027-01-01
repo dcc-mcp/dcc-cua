@@ -49,7 +49,7 @@ fn dispatch_errors_stamp_precise_phase(
     assert_eq!(stamped.message, "the exact macOS window lacks AX focus");
 }
 
-#[test]
+#[rstest]
 fn dispatch_error_stamping_preserves_existing_diagnostics() {
     let error = ComputerUseError::new(
         ComputerUseErrorCode::TargetUnavailable,
