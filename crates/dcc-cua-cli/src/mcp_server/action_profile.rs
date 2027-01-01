@@ -52,6 +52,11 @@ impl ActionProfile {
             .add(1, elapsed.as_nanos().try_into().unwrap_or(u64::MAX));
     }
 
+    pub(super) fn record_mcp_projection(&self, elapsed: Duration) {
+        self.phases[HostTimingPhase::ResponseProjection as usize]
+            .add(1, elapsed.as_nanos().try_into().unwrap_or(u64::MAX));
+    }
+
     pub(super) fn report(&self) -> Value {
         use HostTimingPhase as Phase;
         let summary = |phase: Phase| self.phases[phase as usize].summary();
@@ -74,6 +79,8 @@ impl ActionProfile {
             "publication_target": summary(Phase::PublicationTarget),
             "publication_capture": summary(Phase::PublicationCapture),
             "verification": summary(Phase::Verification),
+            "post_observation_outer": summary(Phase::PostObservationOutsideCapture),
+            "response_projection": summary(Phase::ResponseProjection),
             "pixel_projection": self.projection.summary(),
         })
     }

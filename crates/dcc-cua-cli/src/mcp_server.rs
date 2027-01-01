@@ -645,6 +645,11 @@ impl TaskAuthorizationServer {
             }
         };
         let elapsed = started.elapsed();
+        if let Some(profile) = &self.action_profile
+            && task_method.as_deref() == Some("execute_action")
+        {
+            profile.record_mcp_projection(elapsed);
+        }
         self.performance.record_tool_call(metric_name, elapsed);
         if let Some(method) = task_method {
             self.performance.record_task_method(&method, elapsed);
