@@ -1240,13 +1240,7 @@ impl TaskAuthorizationServer {
             });
             self.performance
                 .record_task_call(&method, &performance_params, &host);
-            return action_profile::project_tool_result(
-                self.action_profile.as_deref(),
-                host,
-                None,
-                summary,
-                projection,
-            );
+            return super::mcp_output::project_tool_result(host, None, summary, projection);
         }
         let response = proposal
             .session
@@ -1293,7 +1287,9 @@ impl TaskAuthorizationServer {
             }
         }
         action_profile::project_tool_result(
-            self.action_profile.as_deref(),
+            self.action_profile
+                .as_deref()
+                .and_then(|profile| profile.for_method(&method)),
             host,
             response.binary_attachment.as_deref(),
             summary,

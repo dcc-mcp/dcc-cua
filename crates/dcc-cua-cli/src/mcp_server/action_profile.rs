@@ -57,6 +57,12 @@ impl ActionProfile {
             .add(1, elapsed.as_nanos().try_into().unwrap_or(u64::MAX));
     }
 
+    /// Only `execute_action` contributes MCP tool-result projection timing;
+    /// other task methods must not pollute the action profile.
+    pub(super) fn for_method(&self, method: &str) -> Option<&Self> {
+        (method == "execute_action").then_some(self)
+    }
+
     pub(super) fn report(&self) -> Value {
         use HostTimingPhase as Phase;
         let summary = |phase: Phase| self.phases[phase as usize].summary();

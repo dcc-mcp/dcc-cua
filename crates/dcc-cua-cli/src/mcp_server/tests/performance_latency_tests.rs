@@ -79,3 +79,31 @@ fn mcp_projection_records_only_successful_tool_result_projection() {
     assert!(err.is_err());
     assert_eq!(profile.report()["response_projection"]["count"], 1);
 }
+
+#[rstest]
+#[case("execute_action", 1_u64)]
+#[case("snapshot", 0_u64)]
+#[case("execute_batch", 0_u64)]
+#[case("browser_extension_call", 0_u64)]
+fn task_call_profile_filter_limits_response_projection_to_execute_action(
+    #[case] method: &str,
+    #[case] expected_count: u64,
+) {
+    let mut server = test_server();
+    server.action_profile = Some(std::sync::Arc::new(action_profile::ActionProfile::default()));
+    let profile = action_profile::project_tool_result(
+        server
+            .action_profile
+            .as_deref()
+            .and_then(|profile| profile.for_method(method)),
+        json!({"type": "action_completed", "ok": true}),
+        None,
+        None,
+        crate::mcp_output::ResponseProjection::StructuredOnly,
+    );
+    assert!(profile.is_ok());
+    assert_eq!(
+        server.action_profile.as_ref().unwrap().report()["response_projection"]["count"],
+        expected_count
+    );
+}
