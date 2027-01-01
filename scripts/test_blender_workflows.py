@@ -225,24 +225,21 @@ def initial_snapshot(call, pid, window, report):
 
 
 def pre_input_focus_failure(failure):
-    """Identify an AX focus refusal that occurred before any input dispatch.
+    """Identify an AX focus refusal proven to occur before input dispatch.
 
-    The host marks a step as attempted once dispatch starts, and it reports
-    `input_sent: "unknown"` when the local AX focus check fails after that
-    mark without ever delivering an event. A genuine post-dispatch focus loss
-    is either `input_sent: true` or reports a completion-unknown phase.
+    The native macOS runtime stamps `phase: "pre_dispatch"` and
+    `input_sent: "not_sent"` when its local AX focus check rejects an action
+    before posting any event. A post-dispatch focus loss is stamped
+    `phase: "action_dispatch"` with `completion: "unknown"`, even when no event
+    was posted, and must never be retried blindly.
     """
-    if (
-        failure.get("code") != "target_unavailable"
-        or failure.get("reason") != "the exact macOS window lacks AX focus"
-        or failure.get("input_sent") in (True, "true")
-    ):
-        return False
-    if failure.get("input_sent") in (None, "not_sent", False, "unknown"):
-        return failure.get("completion") != "unknown" or failure.get(
-            "recovery_reason"
-        ) == "the exact macOS window lacks AX focus"
-    return False
+    return (
+        failure.get("code") == "target_unavailable"
+        and failure.get("reason") == "the exact macOS window lacks AX focus"
+        and failure.get("phase") == "pre_dispatch"
+        and failure.get("completion") != "unknown"
+        and failure.get("input_sent") in (None, "not_sent", False)
+    )
 
 
 def first_click_with_readiness_retry(
@@ -619,35 +616,32 @@ if __name__ != "__main__":
 
 class FocusReadinessTests(unittest.TestCase):
     def test_pre_dispatch_ax_focus_refusal_is_retryable(self):
-        # Exact receipt captured when the local AX focus check rejects a click
-        # after the host marked the step as dispatched but before any input.
-        self.assertTrue(pre_input_focus_failure({
-            "code": "target_unavailable",
-            "reason": "the exact macOS window lacks AX focus",
-            "action_attempted": True,
-            "input_sent": "unknown",
-            "completion": "unknown",
-            "recovery_reason": "the exact macOS window lacks AX focus",
-        }))
         for receipt in (
-            {"code": "target_unavailable", "reason": "the exact macOS window lacks AX focus"},
             {"code": "target_unavailable", "reason": "the exact macOS window lacks AX focus",
-             "action_attempted": False, "input_sent": "not_sent"},
+             "phase": "pre_dispatch", "action_attempted": False,
+             "input_sent": "not_sent", "completion": "known"},
+            {"code": "target_unavailable", "reason": "the exact macOS window lacks AX focus",
+             "phase": "pre_dispatch"},
         ):
-            self.assertTrue(pre_input_focus_failure(receipt))
+            with self.subTest(receipt=receipt):
+                self.assertTrue(pre_input_focus_failure(receipt))
 
-    def test_post_dispatch_or_unrelated_failures_are_not_retryable(self):
+    def test_post_dispatch_recorded_and_unrelated_failures_are_not_retryable(self):
         base = {"code": "target_unavailable", "reason": "the exact macOS window lacks AX focus"}
         for override in (
-            {"input_sent": True},
-            {"completion": "unknown"},
+            # Exact receipt archived from the failing exact-source macOS run.
+            {"action_attempted": True, "input_sent": "unknown", "completion": "unknown"},
+            {"phase": "action_dispatch", "input_sent": "not_sent", "completion": "unknown"},
+            {"phase": "pre_dispatch", "input_sent": True},
+            {"phase": "pre_dispatch", "completion": "unknown"},
             {"code": "target_unavailable", "reason": "the exact macOS foreground window must be unobscured"},
             {"code": "stale_observation", "reason": "macOS input observation changed"},
         ):
             with self.subTest(override=override):
                 self.assertFalse(pre_input_focus_failure(dict(base, **override)))
+        self.assertFalse(pre_input_focus_failure({}))
 
-    def test_first_click_retries_unknown_pre_input_focus_refusal_with_fresh_snapshot(self):
+    def test_first_click_retries_pre_dispatch_focus_refusal_with_fresh_snapshot(self):
         report = {"calls": []}
         snapshots = [
             {"observation_id": f"obs-{i}", "observation": {
@@ -657,22 +651,20 @@ class FocusReadinessTests(unittest.TestCase):
             }}
             for i in (1, 2)
         ]
-        snapshot_calls = []
         click_calls = []
 
         def call(method, params):
             if method == "snapshot":
-                snapshot_calls.append(params)
-                return snapshots[len(snapshot_calls) - 1]
+                return snapshots[len(click_calls)]
             click_calls.append(params)
             if len(click_calls) == 1:
                 report["tool_failure"] = {
                     "code": "target_unavailable",
                     "reason": "the exact macOS window lacks AX focus",
-                    "action_attempted": True,
-                    "input_sent": "unknown",
-                    "completion": "unknown",
-                    "recovery_reason": "the exact macOS window lacks AX focus",
+                    "phase": "pre_dispatch",
+                    "action_attempted": False,
+                    "input_sent": "not_sent",
+                    "completion": "known",
                 }
                 raise RuntimeError("execute_action failed: target_unavailable (the exact macOS window lacks AX focus)")
             return {"status": "succeeded", "post_snapshot": {"observation": snapshots[1]["observation"]}}
@@ -691,15 +683,44 @@ class FocusReadinessTests(unittest.TestCase):
         self.assertEqual(len(report["input_readiness_failures"]), 1)
         self.assertNotIn("tool_failure", report)
 
-    def test_exhausted_readiness_retries_keep_the_last_failure(self):
+    def test_first_click_never_retries_recorded_post_dispatch_failure(self):
         report = {"calls": []}
+        snapshot = {"observation_id": "obs-1", "observation": {
+            "process_id": 101, "window_handle": 29, "width": 700, "height": 508,
+            "capture_provenance": {"exact_ax_focus": True, "input_exposure": "exposed"},
+        }}
         failure = {
             "code": "target_unavailable",
             "reason": "the exact macOS window lacks AX focus",
             "action_attempted": True,
             "input_sent": "unknown",
             "completion": "unknown",
-            "recovery_reason": "the exact macOS window lacks AX focus",
+        }
+        calls = []
+
+        def call(method, params):
+            if method == "snapshot":
+                return snapshot
+            calls.append(params)
+            report["tool_failure"] = dict(failure)
+            raise RuntimeError("execute_action failed: target_unavailable (the exact macOS window lacks AX focus)")
+
+        with patch.object(sys, "platform", "darwin"), patch("time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "the exact macOS window lacks AX focus"):
+                first_click_with_readiness_retry(call, 101, 29, snapshot, (0.5, 0.5), report)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(report["tool_failure"], failure)
+        self.assertNotIn("input_readiness_failures", report)
+
+    def test_exhausted_readiness_retries_keep_the_last_failure(self):
+        report = {"calls": []}
+        failure = {
+            "code": "target_unavailable",
+            "reason": "the exact macOS window lacks AX focus",
+            "phase": "pre_dispatch",
+            "action_attempted": False,
+            "input_sent": "not_sent",
+            "completion": "known",
         }
         snapshot = {"observation_id": "obs-1", "observation": {
             "process_id": 101, "window_handle": 29, "width": 700, "height": 508,

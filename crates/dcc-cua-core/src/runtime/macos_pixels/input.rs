@@ -362,7 +362,13 @@ impl MacPixels {
             up.post_to_pid(self.pid);
         }
         if let Err(error) = dispatch {
+            let phase = if attempted {
+                ComputerUseErrorPhase::ActionDispatch
+            } else {
+                ComputerUseErrorPhase::PreDispatch
+            };
             return Err(error.with_details(ComputerUseErrorDetails {
+                phase: Some(phase),
                 action_attempted: Some(attempted),
                 input_sent: Some(if attempted {
                     ComputerUseInputState::Unknown
