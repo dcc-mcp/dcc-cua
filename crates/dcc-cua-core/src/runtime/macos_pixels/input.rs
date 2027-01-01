@@ -14,6 +14,52 @@ fn unavailable(message: &str) -> ComputerUseError {
     ComputerUseError::new(ComputerUseErrorCode::TargetUnavailable, message)
 }
 
+struct FocusResolution {
+    allow_input: bool,
+    reason: &'static str,
+}
+
+fn is_exact_focus(
+    focused: Option<platform_macos::ax::exact_target::AxWindowId>,
+    window: u32,
+) -> bool {
+    focused.is_some_and(|id| id.own == window && id.root == window)
+}
+
+/// Only a failed AX focus read (`None`) may trigger reactivation. A confirmed
+/// focus on another window fails closed without touching app activation.
+fn resolve_exact_ax_focus(
+    pid: i32,
+    window: u32,
+    mut focused: impl FnMut() -> Option<platform_macos::ax::exact_target::AxWindowId>,
+    frontmost_pid: impl Fn() -> Option<i32>,
+    mut reactivate: impl FnMut() -> bool,
+) -> FocusResolution {
+    match focused() {
+        Some(id) if id.own == window && id.root == window => FocusResolution {
+            allow_input: true,
+            reason: "",
+        },
+        Some(_) => FocusResolution {
+            allow_input: false,
+            reason: "the exact macOS window lacks AX focus",
+        },
+        None => {
+            if frontmost_pid() == Some(pid) && reactivate() && is_exact_focus(focused(), window) {
+                FocusResolution {
+                    allow_input: true,
+                    reason: "",
+                }
+            } else {
+                FocusResolution {
+                    allow_input: false,
+                    reason: "the exact macOS window lacks AX focus",
+                }
+            }
+        }
+    }
+}
+
 fn frame_error(error: std::io::Error) -> ComputerUseError {
     if error.kind() == std::io::ErrorKind::Interrupted {
         dcc_cua_interrupt::broadcast_interrupt();
@@ -198,25 +244,18 @@ impl MacPixels {
         // rather than a real focus loss. Recover the target's focus only when
         // that read fails, still checking WindowServer frontmost and exact
         // exposure before any event is posted.
-        if self
-            .exact_ax_focus()
-            .is_some_and(|id| id.own == self.window && id.root == self.window)
-        {
-            return Ok(());
+        let decision = resolve_exact_ax_focus(
+            self.pid,
+            self.window,
+            || platform_macos::ax::bindings::focused_window_id_of_pid(self.pid),
+            platform_macos::apps::frontmost_pid,
+            || platform_macos::apps::reactivate_app(self.pid),
+        );
+        if decision.allow_input {
+            Ok(())
+        } else {
+            Err(unavailable(decision.reason))
         }
-        if platform_macos::apps::frontmost_pid() == Some(self.pid)
-            && platform_macos::apps::reactivate_app(self.pid)
-            && self
-                .exact_ax_focus()
-                .is_some_and(|id| id.own == self.window && id.root == self.window)
-        {
-            return Ok(());
-        }
-        Err(unavailable("the exact macOS window lacks AX focus"))
-    }
-
-    fn exact_ax_focus(&self) -> Option<platform_macos::ax::exact_target::AxWindowId> {
-        platform_macos::ax::bindings::focused_window_id_of_pid(self.pid)
     }
 
     fn stamp_dispatch_error(error: ComputerUseError, attempted: bool) -> ComputerUseError {
