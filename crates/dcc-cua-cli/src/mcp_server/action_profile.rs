@@ -52,6 +52,17 @@ impl ActionProfile {
             .add(1, elapsed.as_nanos().try_into().unwrap_or(u64::MAX));
     }
 
+    pub(super) fn record_mcp_projection(&self, elapsed: Duration) {
+        self.phases[HostTimingPhase::ResponseProjection as usize]
+            .add(1, elapsed.as_nanos().try_into().unwrap_or(u64::MAX));
+    }
+
+    /// Only `execute_action` contributes MCP tool-result projection timing;
+    /// other task methods must not pollute the action profile.
+    pub(super) fn for_method(&self, method: &str) -> Option<&Self> {
+        (method == "execute_action").then_some(self)
+    }
+
     pub(super) fn report(&self) -> Value {
         use HostTimingPhase as Phase;
         let summary = |phase: Phase| self.phases[phase as usize].summary();
@@ -74,9 +85,30 @@ impl ActionProfile {
             "publication_target": summary(Phase::PublicationTarget),
             "publication_capture": summary(Phase::PublicationCapture),
             "verification": summary(Phase::Verification),
+            "post_observation_outer": summary(Phase::PostObservationOutsideCapture),
+            "response_projection": summary(Phase::ResponseProjection),
             "pixel_projection": self.projection.summary(),
         })
     }
+}
+
+/// Measure only the MCP tool-result projection itself, and only on success.
+/// The surrounding `call_tool` elapsed time covers the whole Host RPC and
+/// must never be counted as response projection.
+pub(super) fn project_tool_result(
+    profile: Option<&ActionProfile>,
+    host: Value,
+    attachment_bytes: Option<&[u8]>,
+    summary: Option<&str>,
+    projection: crate::mcp_output::ResponseProjection,
+) -> Result<Value, String> {
+    let start = profile.map(|_| std::time::Instant::now());
+    let result =
+        crate::mcp_output::project_tool_result(host, attachment_bytes, summary, projection);
+    if let (Ok(_), Some(profile), Some(start)) = (&result, profile, start) {
+        profile.record_mcp_projection(start.elapsed());
+    }
+    result
 }
 
 #[cfg(test)]

@@ -47,9 +47,13 @@ pub enum HostTimingPhase {
     TargetRefresh,
     PublicationTarget,
     PublicationCapture,
+    /// Opt-in diagnostic outer bound for the post-action observation stage.
+    /// Overlaps `PostObservation` and its pixel subphases; never additive.
+    PostObservationOutsideCapture,
+    ResponseProjection,
 }
 
-const PHASES: [HostTimingPhase; 20] = [
+const PHASES: [HostTimingPhase; 22] = [
     HostTimingPhase::SessionPreparation,
     HostTimingPhase::PreDispatch,
     HostTimingPhase::RawInputQueue,
@@ -70,6 +74,8 @@ const PHASES: [HostTimingPhase; 20] = [
     HostTimingPhase::TargetRefresh,
     HostTimingPhase::PublicationTarget,
     HostTimingPhase::PublicationCapture,
+    HostTimingPhase::PostObservationOutsideCapture,
+    HostTimingPhase::ResponseProjection,
 ];
 
 impl HostTimingPhase {
@@ -275,6 +281,20 @@ pub(crate) fn pixel_observation_timer() -> dcc_cua_core::pixel_timing::PixelObse
     } else {
         PixelObservationTimer::default()
     }
+}
+
+/// Record one already-measured diagnostic duration inside an enabled request.
+pub(crate) fn record_diagnostic_phase(phase: HostTimingPhase, duration: std::time::Duration) {
+    let Some(collector) = ACTIVE_TIMING.try_with(Clone::clone).ok().flatten() else {
+        return;
+    };
+    collector
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .record(
+            phase,
+            Some(duration.as_nanos().try_into().unwrap_or(u64::MAX)),
+        );
 }
 
 /// Measure a phase only when this task is inside an enabled request.

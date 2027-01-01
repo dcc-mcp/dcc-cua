@@ -48,3 +48,62 @@ fn metrics_bucket_task_method_latency_without_retaining_individual_samples() {
         json!([2, 1, 0, 0, 0, 0, 0, 1])
     );
 }
+
+#[rstest]
+fn mcp_projection_records_only_successful_tool_result_projection() {
+    let mut server = test_server();
+    server.action_profile = Some(std::sync::Arc::new(action_profile::ActionProfile::default()));
+    let profile = server.action_profile.as_ref().unwrap();
+
+    let ok = action_profile::project_tool_result(
+        Some(profile),
+        json!({"type": "action_completed", "ok": true}),
+        None,
+        None,
+        crate::mcp_output::ResponseProjection::StructuredOnly,
+    );
+    assert!(ok.is_ok());
+    let report = profile.report();
+    assert_eq!(report["response_projection"]["count"], 1);
+    assert!(report["response_projection"]["total_ns"].as_u64().unwrap() > 0);
+    // Only the projection itself is measured, never the whole call_tool duration.
+    assert!(report["response_projection"]["total_ns"].as_u64().unwrap() < 500_000_000);
+
+    let err = action_profile::project_tool_result(
+        Some(profile),
+        json!({"type": "action_completed", "image": {"offset": 0, "length": 4}}),
+        None,
+        None,
+        crate::mcp_output::ResponseProjection::Full,
+    );
+    assert!(err.is_err());
+    assert_eq!(profile.report()["response_projection"]["count"], 1);
+}
+
+#[rstest]
+#[case("execute_action", 1_u64)]
+#[case("snapshot", 0_u64)]
+#[case("execute_batch", 0_u64)]
+#[case("browser_extension_call", 0_u64)]
+fn task_call_profile_filter_limits_response_projection_to_execute_action(
+    #[case] method: &str,
+    #[case] expected_count: u64,
+) {
+    let mut server = test_server();
+    server.action_profile = Some(std::sync::Arc::new(action_profile::ActionProfile::default()));
+    let profile = action_profile::project_tool_result(
+        server
+            .action_profile
+            .as_deref()
+            .and_then(|profile| profile.for_method(method)),
+        json!({"type": "action_completed", "ok": true}),
+        None,
+        None,
+        crate::mcp_output::ResponseProjection::StructuredOnly,
+    );
+    assert!(profile.is_ok());
+    assert_eq!(
+        server.action_profile.as_ref().unwrap().report()["response_projection"]["count"],
+        expected_count
+    );
+}

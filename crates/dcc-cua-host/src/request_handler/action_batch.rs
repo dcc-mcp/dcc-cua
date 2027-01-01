@@ -509,6 +509,7 @@ pub(super) async fn handle_execute_action(
                 }
             };
         }
+        let outer_started = std::time::Instant::now();
         let observe = ObserveGuard::begin(
             buddy_client,
             &session_id,
@@ -551,25 +552,32 @@ pub(super) async fn handle_execute_action(
             before_windows.as_deref(),
             after_windows.as_deref(),
         );
+        crate::timing::record_diagnostic_phase(
+            Phase::PostObservationOutsideCapture,
+            outer_started.elapsed(),
+        );
         return match screenshot {
             Ok(screenshot) => {
-                let observation_id = screenshot.observation.observation_id.clone();
-                host.record_snapshot_observation(observation_id, &screenshot.accessibility);
-                host.renew_remote_lease(&screenshot.observation, &screenshot.accessibility)
-                    .await;
-                let (mut response, attachment) = action_completed_with_snapshot_response(
-                    &session_id,
-                    action_id,
-                    result,
-                    screenshot,
-                    mode,
-                    &mut host.latest_shared_image,
-                )?;
-                response["post_snapshot"]["accessibility_state_id"] =
-                    json!(host.latest_accessibility_state_id);
-                response["post_snapshot"]["observation_mode"] = json!(host.observation_mode);
-                response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
-                Ok((response, attachment))
+                timed(Phase::ResponseProjection, async {
+                    let observation_id = screenshot.observation.observation_id.clone();
+                    host.record_snapshot_observation(observation_id, &screenshot.accessibility);
+                    host.renew_remote_lease(&screenshot.observation, &screenshot.accessibility)
+                        .await;
+                    let (mut response, attachment) = action_completed_with_snapshot_response(
+                        &session_id,
+                        action_id,
+                        result,
+                        screenshot,
+                        mode,
+                        &mut host.latest_shared_image,
+                    )?;
+                    response["post_snapshot"]["accessibility_state_id"] =
+                        json!(host.latest_accessibility_state_id);
+                    response["post_snapshot"]["observation_mode"] = json!(host.observation_mode);
+                    response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
+                    Ok((response, attachment))
+                })
+                .await
             }
             Err(error) => {
                 host.invalidate_observations();
