@@ -38,6 +38,8 @@ a panic.
 | `validation_capture`, `publication_capture` | Gated initial and final frames, including their native visibility checks | Nested inside one-shot Windows pixel readback. Strict retries count separately |
 | `condition_wait` | Existing `wait_for` handler or `wait_for_window` provider call | Includes polling and predicate work; retains the original deadline and cancellation rules |
 | `verification` | Provider `verify_state` or before/after window list snapshots | Excludes image response preparation and Host evidence finalization |
+| `post_observation_outer` | Entering the `execute_action` post-action observation branch through Host response packaging | Opt-in diagnostic outer bound that includes `post_observation`, capture, `verification` and `response_projection`; overlaps both `post_observation` and `verification` and must not be summed with either |
+| `response_projection` | Host response assembly in `execute_action`, or successful MCP tool-result projection (recorded under the same diagnostic key) | Includes snapshot observation recording, remote lease renewal and response packaging, not just packaging. Host and MCP each contribute one sample for a successful full-screenshot `execute_action`, so their mean is not a per-action cost |
 | `session_cleanup` | Existing explicit window `stop_session` call | Excludes automatic idle/disconnect cleanup and desktop-session cleanup |
 
 Stages are aggregated per request in a fixed-size collector. Missing stages are

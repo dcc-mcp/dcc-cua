@@ -47,9 +47,12 @@ pub enum HostTimingPhase {
     TargetRefresh,
     PublicationTarget,
     PublicationCapture,
-    /// Opt-in diagnostic outer bound for the post-action observation stage.
-    /// Overlaps `PostObservation` and its pixel subphases; never additive.
-    PostObservationOutsideCapture,
+    /// Opt-in diagnostic outer bound for the post-action observation stage,
+    /// including capture, verification and response packaging. Overlaps
+    /// `PostObservation` and `Verification`; never additive with either.
+    PostObservationOuter,
+    /// Opt-in diagnostic bound for Host response packaging, including snapshot
+    /// observation recording and remote lease renewal.
     ResponseProjection,
 }
 
@@ -74,7 +77,7 @@ const PHASES: [HostTimingPhase; 22] = [
     HostTimingPhase::TargetRefresh,
     HostTimingPhase::PublicationTarget,
     HostTimingPhase::PublicationCapture,
-    HostTimingPhase::PostObservationOutsideCapture,
+    HostTimingPhase::PostObservationOuter,
     HostTimingPhase::ResponseProjection,
 ];
 

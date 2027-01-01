@@ -402,6 +402,7 @@ pub(super) async fn handle_execute_action(
     }
     let mut result = result?;
     let action_id = format!("cua-action-{}", Uuid::new_v4());
+    let outer_started = std::time::Instant::now();
     if capture_after && !crate::action_response::is_uia_action_pending(&result) {
         if let Err(error) = timed(
             Phase::PostActionWait,
@@ -423,23 +424,30 @@ pub(super) async fn handle_execute_action(
                 after_windows.as_deref(),
             );
             host.invalidate_observations();
+            crate::timing::record_diagnostic_phase(
+                Phase::PostObservationOuter,
+                outer_started.elapsed(),
+            );
             let failure = host_error_response(&error);
-            let (mut response, attachment) = action_completed_response(
-                &session_id,
-                action_id,
-                "CUA action completed, but the post-action snapshot was interrupted",
-                result,
-                mode,
-                &mut host.latest_shared_image,
-            )?;
-            response["post_snapshot"] = json!({
-                "success": false,
-                "action_was_executed": true,
-                "code": failure["code"].clone(),
-                "message": failure["message"].clone(),
-            });
-            response["observation_required"] = Value::Bool(true);
-            return Ok((response, attachment));
+            return timed(Phase::ResponseProjection, async {
+                let (mut response, attachment) = action_completed_response(
+                    &session_id,
+                    action_id,
+                    "CUA action completed, but the post-action snapshot was interrupted",
+                    result,
+                    mode,
+                    &mut host.latest_shared_image,
+                )?;
+                response["post_snapshot"] = json!({
+                    "success": false,
+                    "action_was_executed": true,
+                    "code": failure["code"].clone(),
+                    "message": failure["message"].clone(),
+                });
+                response["observation_required"] = Value::Bool(true);
+                Ok((response, attachment))
+            })
+            .await;
         }
         if post_snapshot_mode == PostSnapshotMode::Semantic {
             let accessibility = timed(
@@ -462,54 +470,64 @@ pub(super) async fn handle_execute_action(
                 before_windows.as_deref(),
                 after_windows.as_deref(),
             );
+            crate::timing::record_diagnostic_phase(
+                Phase::PostObservationOuter,
+                outer_started.elapsed(),
+            );
             return match accessibility {
                 Ok(accessibility) => {
-                    let observation =
-                        host.session.latest_observation().cloned().ok_or_else(|| {
-                            HostError::Protocol(
-                                "semantic post-action snapshot returned no observation".into(),
-                            )
-                        })?;
-                    let observation_id = observation.observation_id.clone();
-                    host.latest_observation_id = Some(observation_id.clone());
-                    host.latest_accessibility_state_id = Some(observation_id);
-                    host.latest_accessibility_root = Some(accessibility.clone());
-                    host.renew_remote_lease(&observation, &accessibility).await;
-                    let (mut response, attachment) = action_completed_with_accessibility_response(
-                        &session_id,
-                        action_id,
-                        result,
-                        observation,
-                        accessibility,
-                        mode,
-                        &mut host.latest_shared_image,
-                    )?;
-                    response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
-                    Ok((response, attachment))
+                    timed(Phase::ResponseProjection, async {
+                        let observation =
+                            host.session.latest_observation().cloned().ok_or_else(|| {
+                                HostError::Protocol(
+                                    "semantic post-action snapshot returned no observation".into(),
+                                )
+                            })?;
+                        let observation_id = observation.observation_id.clone();
+                        host.latest_observation_id = Some(observation_id.clone());
+                        host.latest_accessibility_state_id = Some(observation_id);
+                        host.latest_accessibility_root = Some(accessibility.clone());
+                        host.renew_remote_lease(&observation, &accessibility).await;
+                        let (mut response, attachment) =
+                            action_completed_with_accessibility_response(
+                                &session_id,
+                                action_id,
+                                result,
+                                observation,
+                                accessibility,
+                                mode,
+                                &mut host.latest_shared_image,
+                            )?;
+                        response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
+                        Ok((response, attachment))
+                    })
+                    .await
                 }
                 Err(error) => {
                     host.invalidate_observations();
                     let code = error_code(&HostError::ComputerUse(error.clone()));
-                    let (mut response, attachment) = action_completed_response(
-                        &session_id,
-                        action_id,
-                        "CUA action completed, but the semantic post-action snapshot failed",
-                        result,
-                        mode,
-                        &mut host.latest_shared_image,
-                    )?;
-                    response["post_snapshot"] = json!({
-                        "success": false,
-                        "action_was_executed": true,
-                        "code": code,
-                        "message": error.message,
-                    });
-                    response["observation_required"] = Value::Bool(true);
-                    Ok((response, attachment))
+                    timed(Phase::ResponseProjection, async {
+                        let (mut response, attachment) = action_completed_response(
+                            &session_id,
+                            action_id,
+                            "CUA action completed, but the semantic post-action snapshot failed",
+                            result,
+                            mode,
+                            &mut host.latest_shared_image,
+                        )?;
+                        response["post_snapshot"] = json!({
+                            "success": false,
+                            "action_was_executed": true,
+                            "code": code,
+                            "message": error.message,
+                        });
+                        response["observation_required"] = Value::Bool(true);
+                        Ok((response, attachment))
+                    })
+                    .await
                 }
             };
         }
-        let outer_started = std::time::Instant::now();
         let observe = ObserveGuard::begin(
             buddy_client,
             &session_id,
@@ -553,7 +571,7 @@ pub(super) async fn handle_execute_action(
             after_windows.as_deref(),
         );
         crate::timing::record_diagnostic_phase(
-            Phase::PostObservationOutsideCapture,
+            Phase::PostObservationOuter,
             outer_started.elapsed(),
         );
         return match screenshot {
@@ -582,22 +600,25 @@ pub(super) async fn handle_execute_action(
             Err(error) => {
                 host.invalidate_observations();
                 let code = error_code(&HostError::ComputerUse(error.clone()));
-                let (mut response, attachment) = action_completed_response(
-                    &session_id,
-                    action_id,
-                    "CUA action completed, but the post-action snapshot failed",
-                    result,
-                    mode,
-                    &mut host.latest_shared_image,
-                )?;
-                response["post_snapshot"] = json!({
-                    "success": false,
-                    "action_was_executed": true,
-                    "code": code,
-                    "message": error.message,
-                });
-                response["observation_required"] = Value::Bool(true);
-                Ok((response, attachment))
+                timed(Phase::ResponseProjection, async {
+                    let (mut response, attachment) = action_completed_response(
+                        &session_id,
+                        action_id,
+                        "CUA action completed, but the post-action snapshot failed",
+                        result,
+                        mode,
+                        &mut host.latest_shared_image,
+                    )?;
+                    response["post_snapshot"] = json!({
+                        "success": false,
+                        "action_was_executed": true,
+                        "code": code,
+                        "message": error.message,
+                    });
+                    response["observation_required"] = Value::Bool(true);
+                    Ok((response, attachment))
+                })
+                .await
             }
         };
     }
@@ -615,16 +636,20 @@ pub(super) async fn handle_execute_action(
         after_windows.as_deref(),
     );
     host.invalidate_observations();
-    let (mut response, attachment) = action_completed_response(
-        &session_id,
-        action_id,
-        "CUA action completed",
-        result,
-        mode,
-        &mut host.latest_shared_image,
-    )?;
-    response["observation_required"] = Value::Bool(true);
-    Ok((response, attachment))
+    crate::timing::record_diagnostic_phase(Phase::PostObservationOuter, outer_started.elapsed());
+    timed(Phase::ResponseProjection, async {
+        let (mut response, attachment) = action_completed_response(
+            &session_id,
+            action_id,
+            "CUA action completed",
+            result,
+            mode,
+            &mut host.latest_shared_image,
+        )?;
+        response["observation_required"] = Value::Bool(true);
+        Ok((response, attachment))
+    })
+    .await
 }
 
 pub(crate) fn classify_batch_step_error_response(
