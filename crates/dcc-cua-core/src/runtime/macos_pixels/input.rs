@@ -192,11 +192,31 @@ impl MacPixels {
                 "macOS input requires Accessibility and Screen Recording permission",
             ));
         }
-        let focused = platform_macos::ax::bindings::focused_window_id_of_pid(self.pid);
-        if !focused.is_some_and(|id| id.own == self.window && id.root == self.window) {
-            return Err(unavailable("the exact macOS window lacks AX focus"));
+        // Snapshot capture already proved exact AX focus on this bound window.
+        // A second cross-process AXFocusedWindow read can time out while the
+        // target's main thread draws its first frame, which is an IPC failure
+        // rather than a real focus loss. Recover the target's focus only when
+        // that read fails, still checking WindowServer frontmost and exact
+        // exposure before any event is posted.
+        if self
+            .exact_ax_focus()
+            .is_some_and(|id| id.own == self.window && id.root == self.window)
+        {
+            return Ok(());
         }
-        Ok(())
+        if platform_macos::apps::frontmost_pid() == Some(self.pid)
+            && platform_macos::apps::reactivate_app(self.pid)
+            && self
+                .exact_ax_focus()
+                .is_some_and(|id| id.own == self.window && id.root == self.window)
+        {
+            return Ok(());
+        }
+        Err(unavailable("the exact macOS window lacks AX focus"))
+    }
+
+    fn exact_ax_focus(&self) -> Option<platform_macos::ax::exact_target::AxWindowId> {
+        platform_macos::ax::bindings::focused_window_id_of_pid(self.pid)
     }
 
     fn stamp_dispatch_error(error: ComputerUseError, attempted: bool) -> ComputerUseError {
