@@ -18,6 +18,8 @@ pub mod capture_preparation;
 mod capture_proof;
 mod contracts;
 #[cfg(windows)]
+pub mod desktop_windows;
+#[cfg(windows)]
 mod display_color;
 #[cfg(windows)]
 mod exact_window_frame;
@@ -181,6 +183,11 @@ pub use apps_launch::{
     NativeRuntimeCapabilities, WaitForWindowQuery, extract_windows_exe, launch_app,
     launch_via_start_menu, list_installed_apps, parse_windows_lnk_candidates,
     probe_runtime_capabilities, resolve_windows_lnk_target, wait_for_window,
+};
+#[cfg(windows)]
+pub use desktop_windows::{
+    ClosableWindowInfo, enumerate_closable_windows, foreground_hwnd, foreground_window_class,
+    inspect_hwnd_target, post_wm_close_nonblocking, process_alive, surface_hwnd,
 };
 #[cfg(windows)]
 pub use hardware_encoders::{

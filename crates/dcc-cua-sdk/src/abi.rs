@@ -1452,18 +1452,18 @@ pub unsafe extern "C" fn dcc_cua_open_url_v1(
                 return status;
             }
         };
-        match crate::native::open_url(url) {
+        let clean = match crate::desktop::validate_open_url(url) {
+            Ok(valid) => valid,
+            Err(err) => {
+                write_error_out(out_error, "invalid_argument", err);
+                return DccCuaStatus::InvalidArgument;
+            }
+        };
+        match crate::desktop::open_url(clean) {
             Ok(()) => DccCuaStatus::Ok,
             Err(err) => {
-                let is_runtime_err = err.contains("ShellExecuteW")
-                    || err.contains("currently implemented for Windows");
-                if is_runtime_err {
-                    write_error_out(out_error, "open_url_failed", err);
-                    DccCuaStatus::RuntimeUnavailable
-                } else {
-                    write_error_out(out_error, "invalid_argument", err);
-                    DccCuaStatus::InvalidArgument
-                }
+                write_error_out(out_error, "open_url_failed", err);
+                DccCuaStatus::RuntimeUnavailable
             }
         }
     })
