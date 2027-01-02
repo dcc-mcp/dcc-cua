@@ -147,9 +147,18 @@ class LatencyTests(unittest.TestCase):
             return {"action_profile": {
                 "post_observation": {"count": n, "total_ns": n * 10_000_000},
                 "validation_capture": {"count": n * 2, "total_ns": n * 3_000_000},
+                "post_observation_outer": {"count": n, "total_ns": n * 12_000_000},
+                "response_projection": {"count": n * 2, "total_ns": n * 4_000_000},
                 "untrusted_label": {"count": n, "total_ns": n},
             }}
-        self.assertEqual(bench.phase_deltas(metrics(2), metrics(3)), {
+        self.assertEqual(bench.phase_deltas(metrics(2), metrics(3), 1), {
             "post_observation": {"count": 1, "mean_ms": 10, "total_ms": 10},
             "validation_capture": {"count": 2, "mean_ms": 1.5, "total_ms": 3},
+            "post_observation_outer": {"count": 1, "mean_ms": 12, "total_ms": 12},
+            "response_projection": {
+                "count": 2, "mean_ms": 2, "total_ms": 4, "per_action_ms": 4,
+            },
         })
+        self.assertNotIn(
+            "per_action_ms", bench.phase_deltas(metrics(2), metrics(3))["response_projection"]
+        )

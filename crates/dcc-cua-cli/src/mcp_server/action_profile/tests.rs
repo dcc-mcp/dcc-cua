@@ -69,7 +69,7 @@ fn action_profile_keeps_diagnostic_phases_isolated_from_host_samples() {
         elapsed_ns: 10_000,
         stages: [
             (Phase::PostObservation, 1, 4_000),
-            (Phase::PostObservationOutsideCapture, 1, 5_000),
+            (Phase::PostObservationOuter, 1, 5_000),
             (Phase::ResponseProjection, 1, 300),
         ]
         .into_iter()

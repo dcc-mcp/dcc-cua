@@ -85,7 +85,7 @@ impl ActionProfile {
             "publication_target": summary(Phase::PublicationTarget),
             "publication_capture": summary(Phase::PublicationCapture),
             "verification": summary(Phase::Verification),
-            "post_observation_outer": summary(Phase::PostObservationOutsideCapture),
+            "post_observation_outer": summary(Phase::PostObservationOuter),
             "response_projection": summary(Phase::ResponseProjection),
             "pixel_projection": self.projection.summary(),
         })

@@ -562,7 +562,7 @@ async fn record_diagnostic_phase_only_records_inside_an_enabled_request() {
         HostTimingRequestKind::ExecuteAction,
         async {
             record_diagnostic_phase(
-                HostTimingPhase::PostObservationOutsideCapture,
+                HostTimingPhase::PostObservationOuter,
                 Duration::from_nanos(750),
             );
             record_diagnostic_phase(
@@ -579,7 +579,7 @@ async fn record_diagnostic_phase_only_records_inside_an_enabled_request() {
     let stages = &samples[0].stages;
     let outer = stages
         .iter()
-        .find(|stage| stage.phase == HostTimingPhase::PostObservationOutsideCapture)
+        .find(|stage| stage.phase == HostTimingPhase::PostObservationOuter)
         .unwrap();
     assert_eq!((outer.count, outer.total_ns), (1, 750));
     let projection = stages

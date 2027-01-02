@@ -39,7 +39,11 @@ HOST_PHASES = (
     "overlay_yield", "overlay_restore", "native_action", "post_wait", "post_observation",
     "initial_target", "capture_exclusion", "validation_capture", "target_refresh",
     "publication_target", "publication_capture", "verification", "pixel_projection",
+    "post_observation_outer", "response_projection",
 )
+# Host and MCP each contribute one response_projection sample per execute_action;
+# mean_ms would halve the per-action cost. Report per-action total_ms / rounds.
+HOST_PHASE_PER_ACTION = "response_projection"
 
 
 def binary_path() -> str:
@@ -190,7 +194,7 @@ def activate_fixture(mcp: Mcp, tid: str, pid: int, hwnd: int) -> None:
         raise RuntimeError("fixture activation did not confirm an unobstructed target")
 
 
-def phase_deltas(before: dict, after: dict) -> dict:
+def phase_deltas(before: dict, after: dict, actions: int = 0) -> dict:
     a = before.get("action_profile") or {}
     b = after.get("action_profile") or {}
     out = {}
@@ -205,6 +209,9 @@ def phase_deltas(before: dict, after: dict) -> dict:
                 "mean_ms": round(((nb - na) / (cb - ca)) / 1e6, 1),
                 "total_ms": round((nb - na) / 1e6, 1),
             }
+    per_action = out.get(HOST_PHASE_PER_ACTION)
+    if per_action is not None and actions > 0:
+        per_action["per_action_ms"] = round(per_action["total_ms"] / actions, 1)
     return out
 
 
@@ -309,7 +316,7 @@ def run_mode(mcp: Mcp, tid: str, pads: list[tuple[int, int]], mode: str,
         if (i + 1) % calls_per_cycle == 0:
             cycle_times.append((time.perf_counter() - cycle_start) * 1000)
     after, _ = mcp.call("dcc_cua_metrics", {})
-    phases = phase_deltas(before, after)
+    phases = phase_deltas(before, after, rounds)
     clicks = rounds if mode == "serial" else rounds * len(pads)
     if "action_profile" in before or "action_profile" in after:
         for key, expected in (("returned", rounds), ("native_action", clicks),
