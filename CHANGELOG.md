@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.39.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.38.0...v1.39.0) (2027-01-02)
+
+
+### Features
+
+* **extension,windows,sdk:** upgrade shadow DOM diffing, select controls, peer auth, and native click/UIA reliability ([#751](https://github.com/dcc-mcp/dcc-cua/issues/751)) ([94d7c29](https://github.com/dcc-mcp/dcc-cua/commit/94d7c29e2401ddfb74992adc0d8b418c42cb7645))
+* **sdk,windows:** add cross-platform desktop control APIs in dcc-cua-sdk ([#756](https://github.com/dcc-mcp/dcc-cua/issues/756)) ([3c375ac](https://github.com/dcc-mcp/dcc-cua/commit/3c375acb6e3e93ba7da8115f9864b777c9dd1835))
+
+
+### Bug Fixes
+
+* **ci:** retry pre-input macOS AX focus race in Blender workflow ([#746](https://github.com/dcc-mcp/dcc-cua/issues/746)) ([70a4213](https://github.com/dcc-mcp/dcc-cua/commit/70a421347b0326f74ad652c52c798c5878f77b6f))
+* **macos:** recover transient AX focus read timeout before input ([#749](https://github.com/dcc-mcp/dcc-cua/issues/749)) ([e965c67](https://github.com/dcc-mcp/dcc-cua/commit/e965c679ad7092c536efc7b17b3cac10f6614e47))
+* **timing:** make diagnostic phases consistent across execute_action paths ([#750](https://github.com/dcc-mcp/dcc-cua/issues/750)) ([39791b6](https://github.com/dcc-mcp/dcc-cua/commit/39791b665302e72fae26b82cdba012a8e55e93f1))
+
+
+### Performance Improvements
+
+* **host:** account for post-action response projection in click timing ([#747](https://github.com/dcc-mcp/dcc-cua/issues/747)) ([0af0f9c](https://github.com/dcc-mcp/dcc-cua/commit/0af0f9c88541c8044f4e4c93dda3b8fba118f9ac))
+
 ## [1.38.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.37.1...v1.38.0) (2027-01-01)
 
 
