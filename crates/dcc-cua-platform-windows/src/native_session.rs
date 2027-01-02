@@ -73,7 +73,6 @@ pub enum NativeSessionError {
 /// restricted/headless host) and restores the previous context on drop.
 pub(crate) struct PmV2DpiGuard {
     prev: windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT,
-    #[cfg(test)]
     pm_v2_active: bool,
 }
 
@@ -84,7 +83,6 @@ impl PmV2DpiGuard {
         if !prev.0.is_null() {
             return Self {
                 prev,
-                #[cfg(test)]
                 pm_v2_active: true,
             };
         }
@@ -92,17 +90,16 @@ impl PmV2DpiGuard {
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE) };
         Self {
             prev: fallback_prev,
-            #[cfg(test)]
             pm_v2_active: false,
         }
     }
 
-    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) const fn is_active(&self) -> bool {
         !self.prev.0.is_null()
     }
 
-    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) const fn is_pm_v2(&self) -> bool {
         self.pm_v2_active
     }
