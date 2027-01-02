@@ -1655,7 +1655,7 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
     let (mut clients, endpoint_directory) =
         start_endpoint_clients(&binary, &mut fixture_reaper, "windows-background-uia-e2e").await;
     let mut window_targets = Vec::new();
-    for (index, pid) in fixture_pids.into_iter().enumerate() {
+    for (index, &pid) in fixture_pids.iter().enumerate() {
         let ready = client_request(
             &mut clients[index],
             "wait_for_window",
@@ -1750,96 +1750,14 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         first_client_index,
     )
     .await;
-    for (index, (client_index, session_id, grant_id, capability, window_handle)) in
-        sessions.iter().enumerate()
-    {
-        let client = &mut clients[*client_index];
-        let snapshot = client_request(
-            client,
-            "accessibility_snapshot",
-            json!({
-                "session_id": session_id,
-                "task_grant_id": grant_id,
-                "window_capability": capability,
-                "max_nodes": 1_000,
-                "max_depth": 20
-            }),
-        )
-        .await;
-        assert_eq!(snapshot.value["root"]["backend"], "windows_uia");
-        let found = client_request(
-            client,
-            "find",
-            json!({
-                "session_id": session_id,
-                "task_grant_id": grant_id,
-                "window_capability": capability,
-                "query": {"text": "txt-input", "max_results": 1}
-            }),
-        )
-        .await;
-        let input = found.value["matches"]
-            .as_array()
-            .and_then(|matches| matches.first())
-            .expect("WPF UIA input match");
-        let mut action = json!({
-            "action": "set_text",
-            "input_kind": "semantic",
-            "intent": "ordinary_edit",
-            "delivery_mode": "background",
-            "text": format!("windows-background-uia-e2e-{index}")
-        });
-        action.as_object_mut().expect("action object").extend(
-            semantic_locator(input)
-                .as_object()
-                .expect("locator object")
-                .clone(),
-        );
-        let (foreground_process_id, foreground_before) = window_targets
-            .iter()
-            .find(|(_, candidate, _, _)| candidate != window_handle)
-            .map(|(process_id, window_handle, _, _)| (*process_id, *window_handle))
-            .expect("controlled competing WPF fixture");
-        windows_activation::physically_focus_exact_window(foreground_process_id, foreground_before);
-        let completed = client_request(
-            client,
-            "execute_action",
-            json!({
-                "session_id": session_id,
-                "task_grant_id": grant_id,
-                "window_capability": capability,
-                "observation_id": snapshot.value["observation_id"],
-                "accessibility_state_id": snapshot.value["accessibility_state_id"],
-                "action": action,
-                "capture_after": false
-            }),
-        )
-        .await;
-        assert_eq!(completed.value["success"], true);
-        windows_activation::assert_exact_foreground_window(
-            foreground_process_id,
-            foreground_before,
-        );
-        let updated = client_request(
-            client,
-            "accessibility_snapshot",
-            json!({
-                "session_id": session_id,
-                "task_grant_id": grant_id,
-                "window_capability": capability,
-                "max_nodes": 1_000,
-                "max_depth": 20
-            }),
-        )
-        .await;
-        assert!(
-            updated.value["root"]
-                .to_string()
-                .contains(&format!("windows-background-uia-e2e-{index}")),
-            "background UIA post-state is missing: {}",
-            updated.value
-        );
-    }
+    windows_background::assert_current_background_observations(
+        &mut clients,
+        &sessions,
+        &window_targets,
+        &fixture_pids,
+        &fixture_state_dirs,
+    )
+    .await;
 
     let (active_client, first_session_id, first_grant_id, first_capability, window_handle) =
         sessions
