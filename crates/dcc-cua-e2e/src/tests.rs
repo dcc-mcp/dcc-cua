@@ -1655,7 +1655,7 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
     let (mut clients, endpoint_directory) =
         start_endpoint_clients(&binary, &mut fixture_reaper, "windows-background-uia-e2e").await;
     let mut window_targets = Vec::new();
-    for (index, pid) in fixture_pids.into_iter().enumerate() {
+    for (index, &pid) in fixture_pids.iter().enumerate() {
         let ready = client_request(
             &mut clients[index],
             "wait_for_window",
@@ -1753,41 +1753,94 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
     for (index, (client_index, session_id, grant_id, capability, window_handle)) in
         sessions.iter().enumerate()
     {
+        let scope = json!({
+            "session_id": session_id,
+            "task_grant_id": grant_id,
+            "window_capability": capability,
+        });
+        let before_focus = client_request(
+            &mut clients[*client_index],
+            "get_window_state",
+            scope.clone(),
+        )
+        .await;
+        let (foreground_process_id, foreground_before) = window_targets
+            .iter()
+            .find(|(_, candidate, _, _)| candidate != window_handle)
+            .map(|(process_id, window_handle, _, _)| (*process_id, *window_handle))
+            .expect("controlled competing WPF fixture");
+
+        // Establish the competing foreground before collecting action evidence.
+        // The external focus transition can invalidate a previous observation;
+        // it is not part of the intended background semantic action.
+        windows_activation::physically_focus_exact_window(foreground_process_id, foreground_before);
+        let after_focus = client_request(
+            &mut clients[*client_index],
+            "get_window_state",
+            scope.clone(),
+        )
+        .await;
+        assert_eq!(after_focus.value["state"]["foreground"], false);
+        eprintln!(
+            "background fixture={index} target_foreground_before={} target_foreground_after={}",
+            before_focus.value["state"]["foreground"], after_focus.value["state"]["foreground"]
+        );
+        windows_activation::confirm_resume_after_runner_focus(
+            &mut clients,
+            &sessions,
+            *client_index,
+        )
+        .await;
+        windows_activation::assert_exact_foreground_window(
+            foreground_process_id,
+            foreground_before,
+        );
+
         let client = &mut clients[*client_index];
-        let snapshot = client_request(
-            client,
-            "accessibility_snapshot",
-            json!({
-                "session_id": session_id,
-                "task_grant_id": grant_id,
-                "window_capability": capability,
-                "max_nodes": 1_000,
-                "max_depth": 20
-            }),
-        )
-        .await;
+        let mut observe = scope.clone();
+        observe["max_nodes"] = json!(1_000);
+        observe["max_depth"] = json!(20);
+        // A second explicit observation supersedes the first even with the
+        // foreground held steady, providing a deterministic freshness negative.
+        let older = client_request(client, "accessibility_snapshot", observe.clone()).await;
+        let snapshot = client_request(client, "accessibility_snapshot", observe).await;
         assert_eq!(snapshot.value["root"]["backend"], "windows_uia");
-        let found = client_request(
-            client,
-            "find",
-            json!({
-                "session_id": session_id,
-                "task_grant_id": grant_id,
-                "window_capability": capability,
-                "query": {"text": "txt-input", "max_results": 1}
-            }),
-        )
-        .await;
+        assert!(older.value["observation_id"].is_string());
+        assert!(snapshot.value["observation_id"].is_string());
+        assert_ne!(
+            older.value["observation_id"],
+            snapshot.value["observation_id"]
+        );
+        let mut find = scope.clone();
+        find["query"] = json!({"text": "txt-input", "max_results": 1});
+        let found = client_request(client, "find", find).await;
+        assert_eq!(
+            found.value["accessibility_state_id"], snapshot.value["accessibility_state_id"],
+            "find must return the state ID of the current observation"
+        );
         let input = found.value["matches"]
             .as_array()
             .and_then(|matches| matches.first())
             .expect("WPF UIA input match");
+        let target_pid = window_targets
+            .iter()
+            .find(|(_, handle, _, _)| handle == window_handle)
+            .expect("controlled background target")
+            .0;
+        let launch_index = fixture_pids
+            .iter()
+            .position(|pid| *pid == target_pid)
+            .expect("fixture launch identity");
+        let state_path = fixture_state_dirs[launch_index].path().join("state.json");
+        wait_for_fixture_file(&state_path, "txt-input", "");
+
+        let expected = format!("windows-background-uia-e2e-{index}");
         let mut action = json!({
             "action": "set_text",
             "input_kind": "semantic",
             "intent": "ordinary_edit",
             "delivery_mode": "background",
-            "text": format!("windows-background-uia-e2e-{index}")
+            "text": expected
         });
         action.as_object_mut().expect("action object").extend(
             semantic_locator(input)
@@ -1795,31 +1848,45 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
                 .expect("locator object")
                 .clone(),
         );
-        let (foreground_process_id, foreground_before) = window_targets
-            .iter()
-            .find(|(_, candidate, _, _)| candidate != window_handle)
-            .map(|(process_id, window_handle, _, _)| (*process_id, *window_handle))
-            .expect("controlled competing WPF fixture");
-        windows_activation::physically_focus_exact_window(foreground_process_id, foreground_before);
-        let completed = client_request(
-            client,
-            "execute_action",
-            json!({
-                "session_id": session_id,
-                "task_grant_id": grant_id,
-                "window_capability": capability,
-                "observation_id": snapshot.value["observation_id"],
-                "accessibility_state_id": snapshot.value["accessibility_state_id"],
-                "action": action,
-                "capture_after": false
-            }),
+        let mut stale_action = action.clone();
+        stale_action["text"] = json!("stale-observation-must-not-edit");
+        let mut stale_request = scope.clone();
+        stale_request["observation_id"] = older.value["observation_id"].clone();
+        stale_request["accessibility_state_id"] = older.value["accessibility_state_id"].clone();
+        stale_request["action"] = stale_action;
+        stale_request["capture_after"] = json!(false);
+        let refused = tokio::time::timeout(
+            Duration::from_secs(90),
+            client.request("execute_action", stale_request),
         )
-        .await;
+        .await
+        .expect("stale request must settle");
+        assert!(
+            matches!(&refused, Err(HostClientError::Remote { code, message, .. })
+                if code == "stale_observation" && message.contains("latest host snapshot")),
+            "superseded observation must be refused before dispatch: {refused:?}"
+        );
+        wait_for_fixture_file(&state_path, "txt-input", "");
+        eprintln!(
+            "background fixture={index} observation_superseded=true stale_refused=true unchanged=true"
+        );
+        windows_activation::assert_exact_foreground_window(
+            foreground_process_id,
+            foreground_before,
+        );
+
+        let mut request = scope;
+        request["observation_id"] = snapshot.value["observation_id"].clone();
+        request["accessibility_state_id"] = found.value["accessibility_state_id"].clone();
+        request["action"] = action;
+        request["capture_after"] = json!(false);
+        let completed = client_request(client, "execute_action", request).await;
         assert_eq!(completed.value["success"], true);
         windows_activation::assert_exact_foreground_window(
             foreground_process_id,
             foreground_before,
         );
+        wait_for_fixture_file(&state_path, "txt-input", &expected);
         let updated = client_request(
             client,
             "accessibility_snapshot",
