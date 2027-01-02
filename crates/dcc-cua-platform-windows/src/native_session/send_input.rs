@@ -14,6 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 pub(super) fn send_absolute_move_nocoalesce(x: i32, y: i32) -> Result<u32, NativeSessionError> {
+    let _dpi = super::PmV2DpiGuard::enter();
     let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
     let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
     let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1);

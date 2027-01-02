@@ -633,3 +633,49 @@ test("replaced port's in-flight click cannot clear the current click interval", 
     assert.equal(reply.result.tabs[0].opened_by, "page_from_task_tab");
   }
 });
+
+test("background rejects untrusted extension, subframe, and non-paired tab runtime messages", async () => {
+  const f = fixture();
+  await flush();
+  await f.pair();
+  const port = f.ports[0];
+  port.onMessage.fire({
+    schema: protocol.PROTOCOL_SCHEMA,
+    type: "hello_ack",
+    protocol: 1,
+    capabilities: ["task_owned_pairing_v1"],
+  });
+  await flush();
+  let openedOptions = 0;
+  (f.browser.runtime as any).openOptionsPage = () => {
+    openedOptions += 1;
+  };
+  const sendFrom = (message: unknown, sender: Record<string, unknown>) =>
+    new Promise<any>((resolve) => {
+      (f.browser.runtime as any).onMessage.fire(message, sender, resolve);
+    });
+
+  // Cross-extension sender, subframe sender (frameId=1), and unrelated tab must all be refused.
+  for (const untrusted of [
+    { id: "other-extension", tab: { id: 1 }, frameId: 0 },
+    { id: "published-extension", tab: { id: 1 }, frameId: 1 },
+    { id: "published-extension", tab: { id: 99 }, frameId: 0 },
+  ]) {
+    assert.equal((await sendFrom({ type: "dcc_cua_open_panel" }, untrusted)).ok, false);
+    assert.equal((await sendFrom({ type: "dcc_cua_tab_pause_changed", paused: true }, untrusted)).ok, false);
+    assert.equal((await sendFrom({ type: "dcc_cua_tab_human_activity" }, untrusted)).ok, false);
+    assert.equal((await sendFrom({ type: "dcc_cua_user_unpair" }, untrusted)).ok, false);
+  }
+  assert.equal(openedOptions, 0);
+  assert.equal(f.badge(), "LINK");
+  assert.ok(f.stored(), "untrusted unpair must not revoke active pairing");
+
+  // Legitimate paired top-frame sender succeeds.
+  const trustedTab = { id: "published-extension", tab: { id: 1 }, frameId: 0 };
+  assert.equal((await sendFrom({ type: "dcc_cua_open_panel" }, trustedTab)).ok, true);
+  assert.equal(openedOptions, 1);
+  assert.equal((await sendFrom({ type: "dcc_cua_tab_pause_changed", paused: true }, trustedTab)).paused, true);
+  assert.equal((await sendFrom({ type: "dcc_cua_user_unpair" }, trustedTab)).ok, true);
+  await flush();
+  assert.equal(f.stored(), undefined);
+});

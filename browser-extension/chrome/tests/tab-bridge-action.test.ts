@@ -8,6 +8,11 @@ import { validateContentCommand } from "../content-protocol.ts";
 import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES, isObject } from "../protocol.ts";
 import { snapshotElementName } from "../snapshot-name.ts";
 import {
+  computeSemanticSnapshotDiff,
+  matchSelectOption,
+  normalizeStrictBoolean,
+} from "../snapshot-diff.ts";
+import {
   BrowserSwarmOverlay,
   VOXY_DEFAULT_SKIN,
   isSafeSpriteDataUri,
@@ -87,7 +92,7 @@ function fixture(options?: {
     browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
     defineUnlistedScript: (run: () => void) => run(),
     validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
-    snapshotElementName, BrowserSwarmOverlay, atob,
+    snapshotElementName, computeSemanticSnapshotDiff, matchSelectOption, normalizeStrictBoolean, BrowserSwarmOverlay, atob,
     DataTransfer: FakeDataTransfer, File: FakeFile, Event: FakeEvent,
     document: { title: "fixture", querySelectorAll: () => [element] },
     location: { origin: "https://example.com", href: "https://example.com/account" },
@@ -416,7 +421,7 @@ test("tab bridge pierces open shadow roots and supports ARIA radio/menuitem clic
     browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
     defineUnlistedScript: (run: () => void) => run(),
     validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
-    snapshotElementName, BrowserSwarmOverlay, atob,
+    snapshotElementName, computeSemanticSnapshotDiff, matchSelectOption, normalizeStrictBoolean, BrowserSwarmOverlay, atob,
     document: { title: "YouTube Studio", querySelectorAll: (sel: string) => (sel === "*" ? [host] : []) },
     location: { origin: "https://studio.youtube.com", href: "https://studio.youtube.com/channel/UC1" },
     window: { innerWidth: 1280, innerHeight: 800 },
@@ -466,7 +471,7 @@ test("tab bridge uses native checkVisibility fast path without calling getComput
     browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
     defineUnlistedScript: (run: () => void) => run(),
     validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
-    snapshotElementName, BrowserSwarmOverlay, atob,
+    snapshotElementName, computeSemanticSnapshotDiff, matchSelectOption, normalizeStrictBoolean, BrowserSwarmOverlay, atob,
     document: { title: "perf", querySelectorAll: (sel: string) => sel === "*" ? [] : [element] },
     location: { origin: "https://example.com", href: "https://example.com/perf" },
     window: { innerWidth: 800, innerHeight: 600 }, crypto: { randomUUID },
@@ -515,7 +520,7 @@ test("tab bridge pierces Shadow DOM, resolves aria-labelledby, and blocks occlud
     browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
     defineUnlistedScript: (run: () => void) => run(),
     validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
-    snapshotElementName, BrowserSwarmOverlay, atob,
+    snapshotElementName, computeSemanticSnapshotDiff, matchSelectOption, normalizeStrictBoolean, BrowserSwarmOverlay, atob,
     document: {
       title: "shadow",
       querySelectorAll: (sel: string) => sel === "*" ? [shadowHost] : [],
@@ -598,7 +603,7 @@ test("deferred smooth pace revalidates pairing and target label before clicking"
     browser: { runtime: { onMessage: { addListener(fn: typeof listener) { listener = fn; } } } },
     defineUnlistedScript: (run: () => void) => run(),
     validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
-    snapshotElementName, BrowserSwarmOverlay, atob, setTimeout, clearTimeout,
+    snapshotElementName, computeSemanticSnapshotDiff, matchSelectOption, normalizeStrictBoolean, BrowserSwarmOverlay, atob, setTimeout, clearTimeout,
     document: { title: "pace", querySelectorAll: () => [btn] },
     location: { origin: "https://example.com", href: "https://example.com/pace" },
     window: { innerWidth: 800, innerHeight: 600 },
@@ -634,4 +639,229 @@ test("deferred smooth pace revalidates pairing and target label before clicking"
   assert.equal(click2.ok, false);
   assert.equal(click2.error.code, "pairing_mismatch");
   assert.equal(clicks, 0);
+});
+
+test("tab bridge traverses <slot> projections cycle-safely, falls back to shadow-host labels, normalizes focused, and diffs consecutive snapshots", () => {
+  let listener: (message: unknown, sender: unknown, response: (value: any) => void) => boolean;
+  class MockNode {
+    tagName: string;
+    type: string;
+    attrs: Record<string, string>;
+    textContent: string;
+    innerText: string;
+    hidden = false;
+    isConnected = true;
+    tabIndex = 0;
+    isContentEditable = false;
+    disabled = false;
+    shadowRoot: any = null;
+    rootNode: any = null;
+    assigned: MockNode[] = [];
+    constructor(tagName: string, attrs: Record<string, string> = {}, text = "", type = "text") {
+      this.tagName = tagName;
+      this.attrs = attrs;
+      this.textContent = text;
+      this.innerText = text;
+      this.type = type;
+    }
+    getRootNode() { return this.rootNode ?? doc; }
+    getAttribute(name: string) { return this.attrs[name] ?? null; }
+    getBoundingClientRect() { return { top: 10, left: 10, bottom: 40, right: 160, width: 150, height: 30 }; }
+    matches(selector: string) {
+      if (selector === ":disabled") return this.disabled;
+      if (this.tagName === "BUTTON") return selector.includes("button");
+      if (this.tagName === "INPUT") return selector.includes("input");
+      return false;
+    }
+    hasAttribute(name: string) { return name in this.attrs; }
+    assignedElements() { return this.assigned; }
+    querySelectorAll() { return []; }
+    click() {}
+  }
+
+  // Host with `label` attribute wrapping an unlabeled inner <button> + circular <slot> reference
+  const customButtonHost = new MockNode("SL-BUTTON", { label: "Deploy Release" });
+  const innerBtn = new MockNode("BUTTON", {}, "");
+  const slotA = new MockNode("SLOT");
+  const slottedBtn = new MockNode("BUTTON", { "aria-label": "Slotted Export" }, "");
+  // Deliberate cycle: slotA projects slottedBtn and slotA itself; shadow root points back to host
+  slotA.assigned = [slottedBtn, slotA];
+  const shadowA: any = {
+    host: customButtonHost,
+    activeElement: innerBtn,
+    querySelectorAll: (sel: string) => (sel === "*" ? [slotA, customButtonHost] : [innerBtn]),
+  };
+  customButtonHost.shadowRoot = shadowA;
+  innerBtn.rootNode = shadowA;
+
+  // Shadow host with `aria-label` wrapping an unlabeled <input> (must NOT read .value)
+  const customInputHost = new MockNode("FLUENT-TEXT-FIELD", { "aria-label": "Project Name" });
+  const innerInput = new MockNode("INPUT", {}, "", "text");
+  Object.defineProperty(innerInput, "value", { get() { throw new Error("must not read input value"); } });
+  const shadowB: any = {
+    host: customInputHost,
+    activeElement: null,
+    querySelectorAll: (sel: string) => (sel === "*" ? [] : [innerInput]),
+  };
+  customInputHost.shadowRoot = shadowB;
+  innerInput.rootNode = shadowB;
+
+  let extraVisible = false;
+  const extraBtn = new MockNode("BUTTON", {}, "New Action");
+  const doc: any = {
+    title: "Web Components",
+    activeElement: customButtonHost,
+    querySelectorAll: (sel: string) => {
+      if (sel === "*") return [customButtonHost, customInputHost];
+      return extraVisible ? [extraBtn] : [];
+    },
+  };
+
+  const source = readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?;\r?\n/gm, "")
+    .replace("export default defineUnlistedScript", "defineUnlistedScript");
+  runInNewContext(stripTypeScriptTypes(source), {
+    browser: { runtime: { id: "ext-self", onMessage: { addListener(value: typeof listener) { listener = value; } } } },
+    defineUnlistedScript: (run: () => void) => run(),
+    validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
+    snapshotElementName, computeSemanticSnapshotDiff, matchSelectOption, normalizeStrictBoolean, BrowserSwarmOverlay, atob,
+    document: doc,
+    location: { origin: "https://components.example", href: "https://components.example/app" },
+    window: { innerWidth: 1280, innerHeight: 800 },
+    crypto: { randomUUID },
+    HTMLElement: MockNode, HTMLInputElement: MockNode, HTMLTextAreaElement: class {},
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+  });
+
+  const call = (data: Record<string, unknown>, sender: Record<string, unknown> = { id: "ext-self" }) => {
+    let result: any;
+    listener!(
+      { type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "wc-1", ...data } },
+      sender,
+      (v) => { result = v; },
+    );
+    return result;
+  };
+
+  // Foreign extension sender is ignored fail-closed.
+  assert.equal(call({ method: "pair" }, { id: "ext-foreign" }), undefined);
+
+  assert.equal(call({ method: "pair" }).ok, true);
+  const snap1 = call({ method: "snapshot", max_nodes: 20 });
+  assert.equal(snap1.ok, true);
+  assert.equal(snap1.result.diff, undefined, "first snapshot has no base diff");
+
+  const deployRef = snap1.result.refs.find((r: any) => r.name === "Deploy Release");
+  const slottedRef = snap1.result.refs.find((r: any) => r.name === "Slotted Export");
+  const inputRef = snap1.result.refs.find((r: any) => r.name === "Project Name");
+  assert.ok(deployRef, "inner shadow button inherits host label");
+  assert.equal(deployRef.states.focused, true, "deep activeElement inside shadow root sets strict boolean focused=true");
+  assert.ok(slottedRef, "slotted button discovered without looping");
+  assert.equal(slottedRef.states.focused, false, "unfocused controls have strict boolean focused=false");
+  assert.ok(inputRef, "inner shadow input inherits host aria-label without reading value");
+
+  // Mutate focus and add a new button -> second snapshot emits compact structural diff.
+  shadowA.activeElement = null;
+  doc.activeElement = null;
+  extraVisible = true;
+  const snap2 = call({ method: "snapshot", max_nodes: 20 });
+  assert.equal(snap2.ok, true);
+  assert.equal(snap2.result.diff.base_snapshot_id, snap1.result.snapshot_id);
+  assert.equal(snap2.result.diff.added.length, 1);
+  assert.equal(snap2.result.diff.added[0].name, "New Action");
+  assert.equal(snap2.result.diff.changed.length, 1);
+  assert.equal(snap2.result.diff.changed[0].name, "Deploy Release");
+  assert.deepEqual(Array.from(snap2.result.diff.changed[0].changes), ["focused=true->false"]);
+  assert.ok(snap2.result.diff.compact.some((line: string) => line.startsWith("+") && line.includes("New Action")));
+  assert.ok(snap2.result.diff.compact.some((line: string) => line.startsWith("~") && line.includes("focused=true->false")));
+});
+
+test("tab bridge summarizes <select> options and supports text-matching value selection", () => {
+  let listener: (message: unknown, sender: unknown, response: (value: any) => void) => boolean;
+  class FakeEvent {
+    type: string;
+    bubbles: boolean;
+    composed: boolean;
+    constructor(type: string, init?: { bubbles?: boolean; composed?: boolean }) {
+      this.type = type;
+      this.bubbles = Boolean(init?.bubbles);
+      this.composed = Boolean(init?.composed);
+    }
+  }
+  class FakeSelect {
+    tagName = "SELECT";
+    hidden = false;
+    isConnected = true;
+    tabIndex = 0;
+    disabled = false;
+    isContentEditable = false;
+    value = "unlisted";
+    selectedIndex = 1;
+    dispatchedEvents: string[] = [];
+    options = [
+      { value: "draft", label: "Draft", textContent: "Draft", disabled: true, selected: false },
+      { value: "unlisted", label: "Unlisted", textContent: "Unlisted", disabled: false, selected: true },
+      { value: "public", label: "Public Release", textContent: "Public Release", disabled: false, selected: false },
+    ];
+    getAttribute(name: string) { return name === "aria-label" ? "Visibility" : null; }
+    getBoundingClientRect() { return { top: 12, left: 12, bottom: 42, right: 200, width: 188, height: 30 }; }
+    matches(selector: string) { return selector === ":disabled" ? this.disabled : selector.includes("select"); }
+    hasAttribute() { return false; }
+    dispatchEvent(ev: FakeEvent) { this.dispatchedEvents.push(ev.type); return true; }
+  }
+  const select = new FakeSelect();
+  const source = readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?;\r?\n/gm, "")
+    .replace("export default defineUnlistedScript", "defineUnlistedScript");
+  runInNewContext(stripTypeScriptTypes(source), {
+    browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
+    defineUnlistedScript: (run: () => void) => run(),
+    validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
+    snapshotElementName, computeSemanticSnapshotDiff, matchSelectOption, normalizeStrictBoolean, BrowserSwarmOverlay, atob,
+    Event: FakeEvent,
+    document: { title: "Select", querySelectorAll: (sel: string) => (sel === "*" ? [] : [select]) },
+    location: { origin: "https://example.com", href: "https://example.com/select" },
+    window: { innerWidth: 800, innerHeight: 600 },
+    crypto: { randomUUID },
+    HTMLElement: FakeSelect, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, HTMLSelectElement: FakeSelect,
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+  });
+
+  const call = (data: Record<string, unknown>) => {
+    let result: any;
+    listener!({ type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "sel-1", ...data } }, {}, (v) => { result = v; });
+    return result;
+  };
+  assert.equal(call({ method: "pair" }).ok, true);
+  const snap1 = call({ method: "snapshot", max_nodes: 10 });
+  assert.equal(snap1.ok, true);
+  assert.equal(snap1.result.refs.length, 1);
+  const ref = snap1.result.refs[0];
+  assert.equal(ref.role, "combobox");
+  assert.equal(ref.name, "Visibility");
+  assert.deepEqual(Array.from(ref.actions), ["click", "type"]);
+  assert.equal(ref.states.selected_option, "Unlisted");
+  assert.equal(ref.states.option_count, 3);
+  assert.equal(ref.states.options.length, 3);
+
+  // Disabled or unknown option fails closed without changing value.
+  const bad = call({ method: "type", snapshot_id: snap1.result.snapshot_id, ref: ref.ref, text: "Draft", replace: true });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.code, "option_not_found");
+  assert.equal(select.value, "unlisted");
+  assert.deepEqual(select.dispatchedEvents, []);
+
+  // Fresh snapshot + case-insensitive text match selects "Public Release" -> value "public".
+  const snap2 = call({ method: "snapshot", max_nodes: 10 });
+  const good = call({ method: "type", snapshot_id: snap2.result.snapshot_id, ref: snap2.result.refs[0].ref, text: "public release", replace: true });
+  assert.equal(good.ok, true);
+  assert.equal(good.result.field_readback, "matched");
+  assert.equal(select.value, "public");
+  assert.equal(select.selectedIndex, 2);
+  assert.deepEqual(Array.from(select.dispatchedEvents), ["input", "change"]);
+
+  // Next snapshot diff captures selected_option delta.
+  const snap3 = call({ method: "snapshot", max_nodes: 10 });
+  assert.equal(snap3.result.refs[0].states.selected_option, "Public Release");
+  assert.ok(snap3.result.diff.changed[0].changes.includes("selected_option=Unlisted->Public Release"));
 });

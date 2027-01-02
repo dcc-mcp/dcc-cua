@@ -7,6 +7,11 @@ import { runInNewContext } from "node:vm";
 import { validateContentCommand } from "../content-protocol.ts";
 import { isObject } from "../protocol.ts";
 import { snapshotElementName } from "../snapshot-name.ts";
+import {
+  computeSemanticSnapshotDiff,
+  matchSelectOption,
+  normalizeStrictBoolean,
+} from "../snapshot-diff.ts";
 import { BrowserSwarmOverlay } from "../swarm-overlay.ts";
 
 const source = stripTypeScriptTypes(readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
@@ -58,6 +63,7 @@ function fixture(method: Method) {
   runInNewContext(source, {
     browser: { runtime: { onMessage: { addListener(fn: typeof listener) { listener = fn; } } } },
     defineUnlistedScript: (run: () => void) => run(), validateContentCommand, isObject, snapshotElementName,
+    computeSemanticSnapshotDiff, matchSelectOption, normalizeStrictBoolean,
     BrowserSwarmOverlay, HTMLElement: Control, HTMLInputElement: Control, HTMLTextAreaElement: class {},
     Event, InputEvent: Event, MouseEvent: Event, document, location,
     window: { innerWidth: 800, innerHeight: 160 }, crypto: { randomUUID },

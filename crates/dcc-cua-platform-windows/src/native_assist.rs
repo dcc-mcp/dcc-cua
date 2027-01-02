@@ -4,25 +4,24 @@
 //! 1. [`open_url`] — strict `http://`/`https://` shell URL launcher
 //!    (in-process `ShellExecuteW`).
 //! 2. [`snapshot_ui_elements`] — compact interactive Windows UI Automation (UIA)
-//!    element table (`#1..#N`) with virtual-desktop bounds, center points, and
-//!    strict password/credential redaction (delegates to a per-call
-//!    `UiaSession`, which runs PowerShell under the hood).
+//!    element table (`#1..#N`) with virtual-desktop bounds, center points,
+//!    strict password/credential redaction, warm per-window `UiaSession` reuse,
+//!    and structural diffing ([`diff_ui_snapshots`]).
 //! 3. [`capture_desktop_frame`] — fast primary-monitor BGRA desktop capture
 //!    compatible with `NativeCapturedFrame::encode_jpeg` (in-process GDI,
 //!    respecting `WDA_EXCLUDEFROMCAPTURE` overlays such as GuideKit).
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
-};
+use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC, SRCCOPY, SelectObject,
@@ -33,12 +32,252 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::contracts::UiaTarget;
-use crate::native_session::NativeCapturedFrame;
+use crate::native_session::{NativeCapturedFrame, PmV2DpiGuard};
 use crate::windows::UiaSession;
 
 const MAX_URL_LEN: usize = 2048;
-const DEFAULT_MAX_UI_ELEMENTS: usize = 48;
+pub const MIN_UIA_SNAPSHOT_NODES: u32 = 24;
+pub const MAX_UIA_SNAPSHOT_NODES: u32 = 320;
+pub const MIN_UIA_SNAPSHOT_DEPTH: u32 = 2;
+pub const MAX_UIA_SNAPSHOT_DEPTH: u32 = 16;
+const DEFAULT_MAX_UI_ELEMENTS: usize = 96;
+const MAX_CACHED_UIA_SESSIONS: usize = 4;
+const WARM_UIA_SESSION_TTL: Duration = Duration::from_secs(90);
+const MAX_UI_DIFF_LINES: usize = 64;
 static DESKTOP_FRAME_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Clamp `(max_nodes, max_depth)` for [`snapshot_ui_elements`] so deep
+/// Electron, Chromium, and WinUI trees expose interactive controls reliably
+/// without unbounded walks.
+#[must_use]
+pub const fn clamp_uia_snapshot_limits(max_nodes: u32, max_depth: u32) -> (u32, u32) {
+    let nodes = if max_nodes < MIN_UIA_SNAPSHOT_NODES {
+        MIN_UIA_SNAPSHOT_NODES
+    } else if max_nodes > MAX_UIA_SNAPSHOT_NODES {
+        MAX_UIA_SNAPSHOT_NODES
+    } else {
+        max_nodes
+    };
+    let depth = if max_depth < MIN_UIA_SNAPSHOT_DEPTH {
+        MIN_UIA_SNAPSHOT_DEPTH
+    } else if max_depth > MAX_UIA_SNAPSHOT_DEPTH {
+        MAX_UIA_SNAPSHOT_DEPTH
+    } else {
+        max_depth
+    };
+    (nodes, depth)
+}
+
+struct WarmUiaEntry {
+    pid: u32,
+    hwnd: u64,
+    session: UiaSession,
+    last_used: Instant,
+}
+
+fn warm_uia_cache() -> &'static Mutex<Vec<WarmUiaEntry>> {
+    static CACHE: OnceLock<Mutex<Vec<WarmUiaEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn take_warm_uia_session(pid: u32, hwnd: u64) -> Option<UiaSession> {
+    let mut guard = warm_uia_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = Instant::now();
+    guard.retain(|entry| now.duration_since(entry.last_used) <= WARM_UIA_SESSION_TTL);
+    let pos = guard
+        .iter()
+        .position(|entry| entry.pid == pid && entry.hwnd == hwnd)?;
+    Some(guard.remove(pos).session)
+}
+
+fn store_warm_uia_session(pid: u32, hwnd: u64, session: UiaSession) {
+    let Some(reusable) = session.into_readback() else {
+        return;
+    };
+    let mut guard = warm_uia_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = Instant::now();
+    guard.retain(|entry| {
+        now.duration_since(entry.last_used) <= WARM_UIA_SESSION_TTL
+            && !(entry.pid == pid && entry.hwnd == hwnd)
+    });
+    while guard.len() >= MAX_CACHED_UIA_SESSIONS {
+        guard.remove(0);
+    }
+    guard.push(WarmUiaEntry {
+        pid,
+        hwnd,
+        session: reusable,
+        last_used: now,
+    });
+}
+
+/// Drop all cached warm `UiaSession` workers held by [`snapshot_ui_elements`].
+pub fn clear_warm_uia_session_cache() {
+    let mut guard = warm_uia_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.clear();
+}
+
+/// Compact descriptor of an added or removed UIA element in a structural diff.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeUiElementSummary {
+    pub id: u32,
+    pub role: String,
+    pub name: String,
+}
+
+/// Compact descriptor of a mutated UIA element between two snapshots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeUiElementChange {
+    pub id: u32,
+    pub role: String,
+    pub name: String,
+    pub changes: Vec<String>,
+}
+
+/// Structural diff (`+added / ~changed / -removed`) between two [`NativeUiSnapshot`]s.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeUiSnapshotDiff {
+    pub added: Vec<NativeUiElementSummary>,
+    pub changed: Vec<NativeUiElementChange>,
+    pub removed: Vec<NativeUiElementSummary>,
+    pub unchanged_count: usize,
+    pub compact: Vec<String>,
+}
+
+/// Compute a compact structural diff (`+added / ~changed / -removed`) between
+/// two UIA element snapshots to minimize prompt tokens across consecutive turns.
+#[must_use]
+pub fn diff_ui_snapshots(
+    previous: &NativeUiSnapshot,
+    current: &NativeUiSnapshot,
+) -> NativeUiSnapshotDiff {
+    fn key_for(
+        el: &NativeUiElement,
+        counts: &mut HashMap<(String, String), usize>,
+    ) -> (String, String, usize) {
+        let base = if el.name.is_empty() {
+            (
+                el.role.clone(),
+                format!("@{},{}", el.bounds[0], el.bounds[1]),
+            )
+        } else {
+            (el.role.clone(), el.name.clone())
+        };
+        let next = counts.entry(base.clone()).or_insert(0);
+        *next += 1;
+        (base.0, base.1, *next)
+    }
+
+    let mut prev_counts = HashMap::new();
+    let mut prev_map: HashMap<(String, String, usize), &NativeUiElement> = HashMap::new();
+    for el in &previous.elements {
+        prev_map.insert(key_for(el, &mut prev_counts), el);
+    }
+
+    let mut curr_counts = HashMap::new();
+    let mut curr_keys = Vec::with_capacity(current.elements.len());
+    for el in &current.elements {
+        curr_keys.push((key_for(el, &mut curr_counts), el));
+    }
+    let mut curr_set: HashMap<(String, String, usize), ()> = HashMap::new();
+
+    let mut added = Vec::new();
+    let mut changed = Vec::new();
+    let mut removed = Vec::new();
+    let mut compact = Vec::new();
+    let mut unchanged_count = 0usize;
+
+    for (key, el) in curr_keys {
+        curr_set.insert(key.clone(), ());
+        match prev_map.get(&key) {
+            None => {
+                added.push(NativeUiElementSummary {
+                    id: el.id,
+                    role: el.role.clone(),
+                    name: el.name.clone(),
+                });
+                if compact.len() < MAX_UI_DIFF_LINES {
+                    compact.push(format!("+#{} {} \"{}\"", el.id, el.role, el.name));
+                }
+            }
+            Some(prior) => {
+                let mut deltas = Vec::new();
+                if prior.focused != el.focused {
+                    deltas.push(format!("focused={}->{}", prior.focused, el.focused));
+                }
+                if prior.enabled != el.enabled {
+                    deltas.push(format!("enabled={}->{}", prior.enabled, el.enabled));
+                }
+                if prior.editable != el.editable {
+                    deltas.push(format!("editable={}->{}", prior.editable, el.editable));
+                }
+                if prior.value != el.value {
+                    deltas.push(format!(
+                        "value={}->{}",
+                        prior.value.as_deref().unwrap_or(""),
+                        el.value.as_deref().unwrap_or("")
+                    ));
+                }
+                let dx = (prior.center[0] - el.center[0]).abs();
+                let dy = (prior.center[1] - el.center[1]).abs();
+                if dx > 4 || dy > 4 {
+                    deltas.push(format!(
+                        "center=({},{})->({},{})",
+                        prior.center[0], prior.center[1], el.center[0], el.center[1]
+                    ));
+                }
+                if deltas.is_empty() {
+                    unchanged_count += 1;
+                } else {
+                    if compact.len() < MAX_UI_DIFF_LINES {
+                        compact.push(format!(
+                            "~#{} {} \"{}\" [{}]",
+                            el.id,
+                            el.role,
+                            el.name,
+                            deltas.join(", ")
+                        ));
+                    }
+                    changed.push(NativeUiElementChange {
+                        id: el.id,
+                        role: el.role.clone(),
+                        name: el.name.clone(),
+                        changes: deltas,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut prev_scan_counts = HashMap::new();
+    for prior in &previous.elements {
+        let key = key_for(prior, &mut prev_scan_counts);
+        if !curr_set.contains_key(&key) {
+            removed.push(NativeUiElementSummary {
+                id: prior.id,
+                role: prior.role.clone(),
+                name: prior.name.clone(),
+            });
+            if compact.len() < MAX_UI_DIFF_LINES {
+                compact.push(format!("-{} \"{}\"", prior.role, prior.name));
+            }
+        }
+    }
+
+    NativeUiSnapshotDiff {
+        added,
+        changed,
+        removed,
+        unchanged_count,
+        compact,
+    }
+}
 
 /// Compact interactive UI control extracted from Windows UI Automation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,7 +370,7 @@ pub fn extract_interactive_ui_elements(
     max_elements: usize,
     elapsed_ms: u64,
 ) -> NativeUiSnapshot {
-    let cap = max_elements.clamp(1, 128);
+    let cap = max_elements.clamp(1, MAX_UIA_SNAPSHOT_NODES as usize);
     let document_title = raw_snapshot
         .get("document_title")
         .and_then(Value::as_str)
@@ -252,7 +491,8 @@ pub fn extract_interactive_ui_elements(
     }
 }
 
-/// Capture a compact interactive UIA element table for `(pid, hwnd)` in-process.
+/// Capture a compact interactive UIA element table for `(pid, hwnd)` in-process,
+/// reusing a warm per-window `UiaSession` worker when available.
 pub fn snapshot_ui_elements(
     pid: u32,
     hwnd: u64,
@@ -262,14 +502,36 @@ pub fn snapshot_ui_elements(
     if pid == 0 || hwnd == 0 {
         return Err("pid and hwnd must be non-zero".into());
     }
+    let _dpi = PmV2DpiGuard::enter();
     let started = Instant::now();
-    let mut session = UiaSession::new(UiaTarget {
+    let (clamped_nodes, clamped_depth) = clamp_uia_snapshot_limits(max_nodes, max_depth);
+    let target = UiaTarget {
         process_id: pid,
         window_handle: hwnd,
-    });
-    let raw = session
-        .snapshot(max_nodes.clamp(24, 240), max_depth.clamp(2, 10), false)
-        .map_err(|err| format!("UIA snapshot failed: {err}"))?;
+    };
+
+    let (raw, session) = if let Some(mut warm) = take_warm_uia_session(pid, hwnd) {
+        match warm.snapshot(clamped_nodes, clamped_depth, false) {
+            Ok(raw) => (raw, warm),
+            Err(_) => {
+                // Warm worker may have exited or target instance changed; retry once fresh.
+                drop(warm);
+                let mut fresh = UiaSession::new(target);
+                let raw = fresh
+                    .snapshot(clamped_nodes, clamped_depth, false)
+                    .map_err(|err| format!("UIA snapshot failed: {err}"))?;
+                (raw, fresh)
+            }
+        }
+    } else {
+        let mut fresh = UiaSession::new(target);
+        let raw = fresh
+            .snapshot(clamped_nodes, clamped_depth, false)
+            .map_err(|err| format!("UIA snapshot failed: {err}"))?;
+        (raw, fresh)
+    };
+    store_warm_uia_session(pid, hwnd, session);
+
     let elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(extract_interactive_ui_elements(
         pid,
@@ -285,12 +547,11 @@ pub fn snapshot_ui_elements(
 /// automatically excluded by DWM.
 pub fn capture_desktop_frame() -> Result<NativeCapturedFrame, String> {
     let started = Instant::now();
-    let prev_dpi =
-        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let _dpi_restore = DpiRestoreGuard(prev_dpi);
+    let _dpi_restore = PmV2DpiGuard::enter();
 
     let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    let dpi = unsafe { GetDpiForSystem() }.max(96);
     if width <= 0 || height <= 0 {
         return Err("primary monitor dimensions unavailable".into());
     }
@@ -373,24 +634,12 @@ pub fn capture_desktop_frame() -> Result<NativeCapturedFrame, String> {
         width: width as u32,
         height: height as u32,
         bounds: [0, 0, width, height],
-        dpi: 96,
+        dpi,
         sequence: seq,
         capture_ms: started.elapsed().as_millis() as u64,
         reused_cached: false,
         bgra: Arc::new(bgra),
     })
-}
-
-struct DpiRestoreGuard(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
-
-impl Drop for DpiRestoreGuard {
-    fn drop(&mut self) {
-        if !self.0.0.is_null() {
-            unsafe {
-                let _ = SetThreadDpiAwarenessContext(self.0);
-            }
-        }
-    }
 }
 
 fn to_wide(text: &str) -> Vec<u16> {

@@ -189,14 +189,18 @@ pub use hardware_encoders::{
 };
 #[cfg(windows)]
 pub use native_assist::{
-    NativeUiElement, NativeUiSnapshot, capture_desktop_frame, extract_interactive_ui_elements,
-    open_url, snapshot_ui_elements, validate_open_url,
+    MAX_UIA_SNAPSHOT_DEPTH, MAX_UIA_SNAPSHOT_NODES, MIN_UIA_SNAPSHOT_DEPTH, MIN_UIA_SNAPSHOT_NODES,
+    NativeUiElement, NativeUiElementChange, NativeUiElementSummary, NativeUiSnapshot,
+    NativeUiSnapshotDiff, capture_desktop_frame, clamp_uia_snapshot_limits,
+    clear_warm_uia_session_cache, diff_ui_snapshots, extract_interactive_ui_elements, open_url,
+    snapshot_ui_elements, validate_open_url,
 };
 #[cfg(windows)]
 pub use native_session::{
     CoordinateSpace, NativeAction, NativeActionResult, NativeCapturedFrame, NativeSession,
-    NativeSessionConfig, NativeSessionError, NativeWindowInfo, is_tray_main_window_candidate,
-    list_visible_windows, wake_tray_window,
+    NativeSessionConfig, NativeSessionError, NativeWindowInfo, click_button_hold_ms,
+    click_post_move_settle_ms, is_tray_main_window_candidate, list_visible_windows,
+    wake_tray_window,
 };
 pub use related_popups::{
     RelatedPopupCandidate, RelatedPopupSnapshotRegion, compute_clamped_union_bounds,

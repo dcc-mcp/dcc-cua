@@ -104,6 +104,7 @@ impl WindowsPostButtonUpSnapshot {
 }
 
 fn virtual_desktop() -> (i32, i32, i32, i32) {
+    let _dpi = crate::native_session::PmV2DpiGuard::enter();
     unsafe {
         (
             GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -197,6 +198,7 @@ pub fn inject_absolute_mouse_move(x: i32, y: i32) -> WindowsInputCount {
 
 #[must_use]
 pub fn inject_consumable_mouse_move(x: i32, y: i32) -> WindowsInputCount {
+    let _dpi = crate::native_session::PmV2DpiGuard::enter();
     if unsafe { SetCursorPos(x, y) } == 0 {
         return WindowsInputCount::incomplete(
             0,
@@ -254,6 +256,7 @@ pub fn inject_mouse_button(button: WindowsPointerButton, pressed: bool) -> Windo
 }
 
 pub fn cursor_position() -> Result<(i32, i32), String> {
+    let _dpi = crate::native_session::PmV2DpiGuard::enter();
     let mut point = POINT::default();
     if unsafe { GetCursorPos(&raw mut point) } == 0 {
         return Err(std::io::Error::last_os_error().to_string());
@@ -816,6 +819,7 @@ fn foreground_diagnostic(foreground: Option<WindowsWindowIdentity>) -> String {
 }
 
 pub fn move_cursor_desktop(x: i32, y: i32) -> Result<(), String> {
+    let _dpi = crate::native_session::PmV2DpiGuard::enter();
     platform_windows::input::mouse::move_cursor_desktop(x, y).map_err(|error| error.to_string())
 }
 

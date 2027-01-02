@@ -20,7 +20,8 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForWindow, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
@@ -67,23 +68,79 @@ pub enum NativeSessionError {
     InvalidAction(String),
 }
 
-struct PmV2DpiGuard(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+/// RAII thread-scoped DPI awareness guard that safely enters Per-Monitor V2
+/// (falling back gracefully to Per-Monitor v1 when V2 is unavailable in a
+/// restricted/headless host) and restores the previous context on drop.
+pub(crate) struct PmV2DpiGuard {
+    prev: windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT,
+    #[cfg(test)]
+    pm_v2_active: bool,
+}
 
 impl PmV2DpiGuard {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         let prev =
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        Self(prev)
+        if !prev.0.is_null() {
+            return Self {
+                prev,
+                #[cfg(test)]
+                pm_v2_active: true,
+            };
+        }
+        let fallback_prev =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE) };
+        Self {
+            prev: fallback_prev,
+            #[cfg(test)]
+            pm_v2_active: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn is_active(&self) -> bool {
+        !self.prev.0.is_null()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn is_pm_v2(&self) -> bool {
+        self.pm_v2_active
     }
 }
 
 impl Drop for PmV2DpiGuard {
     fn drop(&mut self) {
-        if !self.0.0.is_null() {
+        if !self.prev.0.is_null() {
             unsafe {
-                let _ = SetThreadDpiAwarenessContext(self.0);
+                let _ = SetThreadDpiAwarenessContext(self.prev);
             }
         }
+    }
+}
+
+/// Post-move hit-test settle delay before pressing the mouse button on click
+/// or pointer-down. `PointerPacing::Instant` teleports the cursor in one step,
+/// so a brief 2 ms settle gives Electron/Chromium/WinUI3 hit-testing time to
+/// register the cursor position before button-down while staying `< 15 ms`.
+#[must_use]
+pub const fn click_post_move_settle_ms(pacing: PointerPacing) -> u64 {
+    match pacing {
+        PointerPacing::Instant => 2,
+        PointerPacing::Fast | PointerPacing::Balanced | PointerPacing::Deliberate => 0,
+    }
+}
+
+/// Mouse button hold duration between DOWN and UP for each [`PointerPacing`].
+/// `PointerPacing::Instant` uses a brief 6 ms hold instead of 0 ms so Electron,
+/// Chromium, and WinUI3 input queues never coalesce or drop same-microsecond
+/// press/release pairs, while keeping total click time `< 15 ms`.
+#[must_use]
+pub const fn click_button_hold_ms(pacing: PointerPacing) -> u64 {
+    match pacing {
+        PointerPacing::Instant => 6,
+        PointerPacing::Fast => 12,
+        PointerPacing::Balanced => 24,
+        PointerPacing::Deliberate => 40,
     }
 }
 
@@ -149,6 +206,7 @@ fn read_window_class(hwnd: HWND) -> String {
 }
 
 fn window_physical_bounds(hwnd: HWND) -> Option<[i32; 4]> {
+    let _dpi = PmV2DpiGuard::enter();
     let mut rect = RECT::default();
     let dwm_ok = unsafe {
         DwmGetWindowAttribute(
@@ -776,6 +834,7 @@ impl NativeSession {
 
     /// Bring the bound window to the foreground directly in-process (`< 15 ms`).
     pub fn activate(&self) -> Result<bool, NativeSessionError> {
+        let _dpi = PmV2DpiGuard::enter();
         validate_hwnd_owned(self.pid, self.hwnd)?;
         let raw_hwnd = HWND(self.hwnd as usize as *mut _);
         if unsafe { IsIconic(raw_hwnd) }.as_bool() {
@@ -878,8 +937,27 @@ impl NativeSession {
                     }
                 }
                 Err(_) => {
-                    // Window may have resized or lost device; recreate lazily below.
+                    // Window may have resized or lost device; recreate persistent WGC
+                    // pool and attempt one capture before falling back to SnapshotDevice.
                     self.wgc = PersistentWgcCapture::new(self.pid, self.hwnd).ok();
+                    if let Some(recreated) = self.wgc.as_mut()
+                        && let Ok((bgra, width, height)) =
+                            recreated.next_frame(Duration::from_millis(160))
+                    {
+                        let frame = NativeCapturedFrame {
+                            width,
+                            height,
+                            bounds,
+                            dpi,
+                            sequence: self.next_seq,
+                            capture_ms: started.elapsed().as_millis() as u64,
+                            reused_cached: false,
+                            bgra: Arc::new(bgra),
+                        };
+                        self.next_seq += 1;
+                        self.last_frame = Some(frame.clone());
+                        return Ok(frame);
+                    }
                 }
             }
         }
@@ -930,6 +1008,18 @@ impl NativeSession {
         self.next_seq += 1;
         self.last_frame = Some(frame.clone());
         Ok(frame)
+    }
+
+    /// Capture a compact interactive UIA element table for the bound window,
+    /// reusing the warm per-window UIA session cache.
+    pub fn snapshot_ui_elements(
+        &self,
+        max_nodes: u32,
+        max_depth: u32,
+    ) -> Result<crate::native_assist::NativeUiSnapshot, NativeSessionError> {
+        validate_hwnd_owned(self.pid, self.hwnd)?;
+        crate::native_assist::snapshot_ui_elements(self.pid, self.hwnd, max_nodes, max_depth)
+            .map_err(NativeSessionError::CaptureFailed)
     }
 
     /// Execute one guarded native action with smooth critically-damped flight,
@@ -1064,7 +1154,12 @@ impl NativeSession {
                 let mut guard = HeldInputGuard::new(Arc::clone(&self.self_escape_held));
                 let mut sent =
                     self.fly_to(target, pacing, TrajectoryPhase::Approach, started, sink)?;
+                let post_move_settle_ms = click_post_move_settle_ms(pacing);
+                if post_move_settle_ms > 0 {
+                    self.sleep_interruptible(Duration::from_millis(post_move_settle_ms))?;
+                }
                 sent += self.press_modifiers(&mod_vks, &mut guard)?;
+                let hold_ms = click_button_hold_ms(pacing);
                 for idx in 0..count {
                     self.abort_check()?;
                     self.check_point_unoccluded(target)?;
@@ -1080,12 +1175,6 @@ impl NativeSession {
                             elapsed_ms: started.elapsed().as_millis() as u64,
                         },
                     );
-                    let hold_ms = match pacing {
-                        PointerPacing::Instant => 0,
-                        PointerPacing::Fast => 12,
-                        PointerPacing::Balanced => 24,
-                        PointerPacing::Deliberate => 40,
-                    };
                     if hold_ms > 0 {
                         self.sleep_interruptible(Duration::from_millis(hold_ms))?;
                     }
@@ -1343,6 +1432,10 @@ impl NativeSession {
                 let pacing = pacing.unwrap_or(self.config.pacing);
                 let mut sent =
                     self.fly_to(target, pacing, TrajectoryPhase::Approach, started, sink)?;
+                let post_move_settle_ms = click_post_move_settle_ms(pacing);
+                if post_move_settle_ms > 0 {
+                    self.sleep_interruptible(Duration::from_millis(post_move_settle_ms))?;
+                }
                 self.abort_check()?;
                 self.check_point_unoccluded(target)?;
                 sent += send_mouse_button(button, true)?;

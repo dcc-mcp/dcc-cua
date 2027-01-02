@@ -506,12 +506,46 @@ pub(crate) fn invocation_origin(arguments: &[String]) -> Option<String> {
     None
 }
 
+pub(super) fn validate_native_hello_caller(
+    hello: &Value,
+    invocation_origin: &str,
+) -> Result<(), io::Error> {
+    if hello["schema"].as_str() != Some("dcc-cua.browser-extension.v1")
+        || hello["type"].as_str() != Some("hello")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "native messaging caller did not send a protocol v1 hello",
+        ));
+    }
+    let ext_id = hello["extension"]["id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "native messaging hello omitted a valid extension id",
+            )
+        })?;
+    let origin_matches = invocation_origin == ext_id
+        || invocation_origin == format!("chrome-extension://{ext_id}/")
+        || invocation_origin == format!("moz-extension://{ext_id}/");
+    if !origin_matches {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "native messaging invocation origin does not match hello extension id",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn run_native_host(
     invocation_origin: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut input = tokio::io::stdin();
     let mut output = tokio::io::stdout();
     let hello = read_native_message(&mut input).await?;
+    validate_native_hello_caller(&hello, &invocation_origin)?;
     write_native_message(&mut output, &native_hello_ack()).await?;
     let pid = browser_process_id()?;
     let hwnd = current_browser_window(pid).await?;
@@ -581,6 +615,42 @@ where
     Ok(())
 }
 
+#[cfg(any(windows, test))]
+pub(super) fn resolve_browser_parent_pid(
+    current: u32,
+    table: &std::collections::HashMap<u32, (u32, String)>,
+) -> Option<u32> {
+    // On Windows, Chromium launches native messaging hosts via `cmd.exe /c`.
+    // Walk up past transient console/shell wrappers (at most 4 hops, cycle-safe)
+    // so we bind to the real browser process (`chrome.exe`, `msedge.exe`, etc.).
+    let immediate_parent = table.get(&current).map(|(ppid, _)| *ppid).unwrap_or(0);
+    let mut cursor = immediate_parent;
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(current);
+    let mut resolved = None;
+    for _ in 0..4 {
+        if cursor == 0 || !visited.insert(cursor) {
+            break;
+        }
+        let Some((next_parent, exe)) = table.get(&cursor) else {
+            resolved = Some(cursor);
+            break;
+        };
+        if matches!(
+            exe.as_str(),
+            "cmd.exe" | "conhost.exe" | "powershell.exe" | "pwsh.exe" | "openconsole.exe"
+        ) {
+            cursor = *next_parent;
+            continue;
+        }
+        resolved = Some(cursor);
+        break;
+    }
+    resolved
+        .or((immediate_parent > 0 && immediate_parent != current).then_some(immediate_parent))
+        .filter(|process_id| *process_id > 0)
+}
+
 fn browser_process_id() -> Result<u32, io::Error> {
     #[cfg(windows)]
     {
@@ -615,32 +685,7 @@ fn browser_process_id() -> Result<u32, io::Error> {
             }
         }
         unsafe { CloseHandle(snapshot) };
-        // On Windows, Chromium launches native messaging hosts via `cmd.exe /c`.
-        // Walk up past transient console/shell wrappers (at most 4 hops) so we bind
-        // to the real browser process (`chrome.exe`, `msedge.exe`, `firefox.exe`, etc.).
-        let immediate_parent = table.get(&current).map(|(ppid, _)| *ppid).unwrap_or(0);
-        let mut cursor = immediate_parent;
-        let mut resolved = None;
-        for _ in 0..4 {
-            if cursor == 0 {
-                break;
-            }
-            let Some((next_parent, exe)) = table.get(&cursor) else {
-                resolved = Some(cursor);
-                break;
-            };
-            if matches!(
-                exe.as_str(),
-                "cmd.exe" | "conhost.exe" | "powershell.exe" | "pwsh.exe" | "openconsole.exe"
-            ) {
-                cursor = *next_parent;
-                continue;
-            }
-            resolved = Some(cursor);
-            break;
-        }
-        let chosen = resolved.or((immediate_parent > 0).then_some(immediate_parent));
-        return chosen.filter(|process_id| *process_id > 0).ok_or_else(|| {
+        return resolve_browser_parent_pid(current, &table).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 "browser parent process was not found",

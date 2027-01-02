@@ -289,7 +289,7 @@ test("attach that loses pairing mid-await detaches immediately and checks active
   );
 });
 
-test("pruneAccessibilityTree drops ignored nodes and caps output deterministically", () => {
+test("pruneAccessibilityTree drops ignored nodes, normalizes strict booleans, redacts protected values, and caps output deterministically", () => {
   const raw = Array.from({ length: 10 }, (_, index) => ({
     nodeId: `n-${index}`,
     ignored: index % 2 === 0,
@@ -299,4 +299,98 @@ test("pruneAccessibilityTree drops ignored nodes and caps output deterministical
   const pruned = pruneAccessibilityTree(raw, 3);
   assert.equal(pruned.nodes.length, 3);
   assert.equal(pruned.truncated, true);
+
+  const strictCheck = pruneAccessibilityTree([
+    {
+      nodeId: "p-1",
+      ignored: false,
+      role: { value: "textbox" },
+      name: { value: "Passcode" },
+      value: { value: "top-secret" },
+      backendDOMNodeId: 99,
+      properties: [
+        { name: "focused", value: { value: "false" } },
+        { name: "disabled", value: { value: "false" } },
+        { name: "protected", value: { value: "true" } },
+      ],
+    },
+    {
+      nodeId: "p-2",
+      ignored: false,
+      role: { value: "button" },
+      name: { value: "Continue" },
+      backendDOMNodeId: 100,
+      properties: [{ name: "focused", value: { value: "true" } }],
+    },
+  ]);
+  assert.equal(strictCheck.nodes[0]?.focused, false, "string 'false' must normalize to false");
+  assert.equal(strictCheck.nodes[0]?.disabled, false, "string 'false' must normalize to false");
+  assert.equal(strictCheck.nodes[0]?.value, null, "protected values must be redacted");
+  assert.equal(strictCheck.nodes[1]?.focused, true, "string 'true' normalizes to true");
+});
+
+test("CDP captureAxSnapshot computes consecutive structural diffs and resets baseline on detach", async () => {
+  let step = 0;
+  const api = {
+    permissions: { contains: async () => true },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: async (_target: { tabId: number }, method: string) => {
+        if (method !== "Accessibility.getFullAXTree") return {};
+        step += 1;
+        if (step === 1) {
+          return {
+            nodes: [
+              {
+                nodeId: "1",
+                ignored: false,
+                role: { value: "button" },
+                name: { value: "Publish" },
+                backendDOMNodeId: 42,
+                properties: [{ name: "focused", value: { value: false } }],
+              },
+            ],
+          };
+        }
+        return {
+          nodes: [
+            {
+              nodeId: "1",
+              ignored: false,
+              role: { value: "button" },
+              name: { value: "Publish" },
+              backendDOMNodeId: 42,
+              properties: [{ name: "focused", value: { value: true } }],
+            },
+            {
+              nodeId: "2",
+              ignored: false,
+              role: { value: "button" },
+              name: { value: "Confirm" },
+              backendDOMNodeId: 43,
+              properties: [],
+            },
+          ],
+        };
+      },
+    },
+    storage: { local: { get: async () => ({}), set: async () => {} } },
+  };
+  const cdp = createCdpEnhancedController(api);
+  await cdp.setLease({ enabled: true, origins: ["https://studio.example.com"] });
+
+  const first = await cdp.captureAxSnapshot({ tabId: 8, origin: "https://studio.example.com" });
+  assert.equal(first.diff, undefined);
+
+  const second = await cdp.captureAxSnapshot({ tabId: 8, origin: "https://studio.example.com" });
+  assert.ok(second.diff);
+  assert.equal(second.diff.added.length, 1);
+  assert.equal(second.diff.added[0]?.name, "Confirm");
+  assert.equal(second.diff.changed.length, 1);
+  assert.deepEqual(second.diff.changed[0]?.changes, ["focused=false->true"]);
+
+  await cdp.detachTab(8);
+  const afterDetach = await cdp.captureAxSnapshot({ tabId: 8, origin: "https://studio.example.com" });
+  assert.equal(afterDetach.diff, undefined, "detach must reset diff baseline");
 });
