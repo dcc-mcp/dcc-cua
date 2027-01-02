@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.10.1...dcc-cua-browser-extension-v0.11.0) (2027-01-02)
+
+
+### Features
+
+* **extension,windows,sdk:** upgrade shadow DOM diffing, select controls, peer auth, and native click/UIA reliability ([#751](https://github.com/dcc-mcp/dcc-cua/issues/751)) ([94d7c29](https://github.com/dcc-mcp/dcc-cua/commit/94d7c29e2401ddfb74992adc0d8b418c42cb7645))
+
 ## [0.10.1](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.10.0...dcc-cua-browser-extension-v0.10.1) (2026-12-29)
 
 
