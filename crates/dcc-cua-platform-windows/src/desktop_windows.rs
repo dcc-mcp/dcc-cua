@@ -23,9 +23,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GA_ROOTOWNER, GW_OWNER,
     GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SW_RESTORE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow, SwitchToThisWindow,
-    WM_CLOSE, WS_EX_TOPMOST,
+    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SW_RESTORE,
+    SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
+    ShowWindowAsync, SwitchToThisWindow, WM_CLOSE, WS_EX_TOPMOST,
 };
 use windows_sys::core::BOOL;
 
@@ -248,7 +248,7 @@ pub fn surface_hwnd(hwnd_u64: u64) -> bool {
             return false;
         }
         if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
         let was_topmost = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST) != 0;
         let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -261,7 +261,7 @@ pub fn surface_hwnd(hwnd_u64: u64) -> bool {
         let cur_tid = GetCurrentThreadId();
         let attached =
             fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
-        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
         if !was_topmost {
             SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);

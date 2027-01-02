@@ -349,8 +349,6 @@ mod portable_lnk {
         let exe = if let Some(rest) = trimmed.strip_prefix('"') {
             let end = rest.find('"')?;
             &rest[..end]
-        } else if has_exe_suffix(trimmed) {
-            trimmed
         } else {
             let lower = trimmed.to_ascii_lowercase();
             let mut search_from = 0;
@@ -723,36 +721,28 @@ pub fn expand_close_aliases(query: &str) -> Vec<String> {
     aliases
 }
 
-/// Decide whether a top-level window `(proc_stem, title)` matches any alias
-/// from [`expand_close_aliases`], always rejecting protected system processes.
+/// Decide whether a top-level window matches any explicit executable or
+/// canonical alias from [`expand_close_aliases`], always rejecting protected
+/// system processes.
+///
+/// Only exact canonical or executable-stem matches qualify so unrelated
+/// processes (for example `obsidian` vs `obs`, `1password` vs `word`, or a
+/// browser tab mentioning another app in its title) are never closed.
 #[must_use]
-pub fn matches_close_window(proc_stem: &str, title: &str, aliases: &[String]) -> bool {
+pub fn matches_close_window(proc_stem: &str, _title: &str, aliases: &[String]) -> bool {
     if is_protected_system_proc(proc_stem) {
         return false;
     }
     let proc_norm = normalize_app_token(proc_stem);
     let proc_norm = proc_norm.strip_suffix(".exe").unwrap_or(&proc_norm);
+    let proc_base = strip_launcher_suffix(proc_norm);
     let proc_canon = canonical_app_name(proc_stem);
-    let title_norm = normalize_app_token(title);
 
     for alias in aliases {
-        let alias_len = alias.chars().count();
-        if alias_len < 2 {
+        if alias.chars().count() < 2 {
             continue;
         }
-        if proc_canon == *alias || proc_norm == *alias {
-            return true;
-        }
-        if proc_norm.starts_with(alias.as_str()) {
-            return true;
-        }
-        if alias_len >= 4 && proc_norm.contains(alias.as_str()) {
-            return true;
-        }
-        if !title_norm.is_empty()
-            && (title_norm == *alias
-                || (title_norm.contains(alias.as_str()) && (alias_len >= 3 || !alias.is_ascii())))
-        {
+        if proc_canon == *alias || proc_norm == *alias || proc_base == *alias {
             return true;
         }
     }
@@ -914,25 +904,30 @@ where
         }
 
         let app_name = targets[0].proc_stem.clone();
-        let target_hwnds: Vec<u64> = targets.iter().map(|win| win.hwnd).collect();
-        for &hwnd in &target_hwnds {
+        let target_identities: Vec<(u64, u32)> =
+            targets.iter().map(|win| (win.hwnd, win.pid)).collect();
+        for &(hwnd, _) in &target_identities {
             let _ = dcc_cua_platform_windows::post_wm_close_nonblocking(hwnd);
         }
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(950);
-        let mut remaining = target_hwnds.len();
+        let mut remaining = target_identities.len();
         while std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(100));
-            let current = enumerate_closable_windows(self_pid);
-            remaining = target_hwnds
+            // Probe each original HWND directly instead of only scanning visible
+            // windows, so an app that hides to the system tray on WM_CLOSE stays
+            // counted as remaining rather than falsely reported as closed.
+            remaining = target_identities
                 .iter()
-                .filter(|&&hwnd| current.iter().any(|win| win.hwnd == hwnd))
+                .filter(|&&(hwnd, pid)| {
+                    inspect_hwnd_target(hwnd).is_some_and(|info| info.pid == pid)
+                })
                 .count();
             if remaining == 0 {
                 break;
             }
         }
-        let closed = target_hwnds.len().saturating_sub(remaining);
+        let closed = target_identities.len().saturating_sub(remaining);
         Ok(CloseAppOutcome {
             closed,
             remaining,
@@ -961,9 +956,23 @@ pub fn process_alive(pid: u32) -> bool {
     {
         dcc_cua_platform_windows::process_alive(pid)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        pid == std::process::id()
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let Ok(pid_i32) = i32::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: `kill(pid, 0)` with `pid > 0` sends no signal and only probes existence.
+        if unsafe { kill(pid_i32, 0) } == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        false
     }
 }
 
@@ -1154,21 +1163,50 @@ fn is_catalog_noise(name_lower: &str) -> bool {
 }
 
 fn extract_version_tuple(label: &str) -> Vec<u32> {
-    let mut out = Vec::new();
-    for token in label.split(|c: char| !c.is_ascii_digit() && c != '.') {
-        let trimmed = token.trim_matches('.');
-        if trimmed.is_empty() {
-            continue;
-        }
-        let parts: Vec<u32> = trimmed
-            .split('.')
-            .filter_map(|p| p.parse::<u32>().ok())
-            .collect();
-        if !parts.is_empty() {
-            out = parts;
+    // Strip parenthesized/bracketed qualifier blocks such as `(64-bit)` or `[x64]`
+    // so architecture suffixes never overwrite semantic application versions.
+    let mut stripped = String::with_capacity(label.len());
+    let mut depth = 0usize;
+    for ch in label.chars() {
+        match ch {
+            '(' | '[' => {
+                depth += 1;
+                stripped.push(' ');
+            }
+            ')' | ']' => {
+                depth = depth.saturating_sub(1);
+                stripped.push(' ');
+            }
+            _ if depth == 0 => stripped.push(ch),
+            _ => {}
         }
     }
-    out
+
+    let mut best_dotted: Option<Vec<u32>> = None;
+    let mut best_single: Option<Vec<u32>> = None;
+    for raw_token in stripped.split_whitespace() {
+        let lower = raw_token.to_ascii_lowercase();
+        if lower.ends_with("-bit") || lower.ends_with("bit") {
+            continue;
+        }
+        let cleaned = raw_token.trim_start_matches(['v', 'V']);
+        for token in cleaned.split(|c: char| !c.is_ascii_digit() && c != '.') {
+            let trimmed = token.trim_matches('.');
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parts: Vec<u32> = trimmed
+                .split('.')
+                .filter_map(|p| p.parse::<u32>().ok())
+                .collect();
+            if parts.len() >= 2 {
+                best_dotted = Some(parts);
+            } else if parts.len() == 1 {
+                best_single = Some(parts);
+            }
+        }
+    }
+    best_dotted.or(best_single).unwrap_or_default()
 }
 
 /// Select the best installed catalog entry matching `query`, preferring exact
@@ -1238,15 +1276,79 @@ pub fn select_catalog_app<'a>(
     best.map(|(_, _, _, app)| app)
 }
 
+fn is_valid_url_host(host: &str) -> bool {
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    host.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+}
+
+fn validate_url_authority(authority: &str) -> Result<(), String> {
+    if authority.is_empty() {
+        return Err("URL host is empty or invalid".into());
+    }
+    let hostport = match authority.rsplit_once('@') {
+        Some((userinfo, rest)) => {
+            if userinfo.is_empty() || rest.is_empty() {
+                return Err("URL authority is empty or invalid".into());
+            }
+            rest
+        }
+        None => authority,
+    };
+    if let Some(rest) = hostport.strip_prefix('[') {
+        let Some((ipv6, after)) = rest.split_once(']') else {
+            return Err("URL IPv6 host is missing closing bracket".into());
+        };
+        if ipv6.is_empty()
+            || !ipv6.contains(':')
+            || !ipv6
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
+        {
+            return Err("URL IPv6 host is invalid".into());
+        }
+        if !after.is_empty() {
+            let Some(port_str) = after.strip_prefix(':') else {
+                return Err("URL authority has trailing characters after IPv6 host".into());
+            };
+            if port_str.parse::<u16>().ok().is_none_or(|p| p == 0) {
+                return Err("URL port is invalid".into());
+            }
+        }
+        return Ok(());
+    }
+    if hostport.contains(['[', ']']) {
+        return Err("URL host contains unexpected brackets".into());
+    }
+    let (host, port) = match hostport.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (hostport, None),
+    };
+    if !is_valid_url_host(host) {
+        return Err("URL host is empty or invalid".into());
+    }
+    if let Some(port_str) = port
+        && port_str.parse::<u16>().ok().is_none_or(|p| p == 0)
+    {
+        return Err("URL port is invalid".into());
+    }
+    Ok(())
+}
+
 /// Strictly validate an external web URL before launching it.
 ///
-/// Only `http://` and `https://` URLs with a non-empty valid host and no
-/// whitespace, control characters, or shell/quoting metacharacters are allowed.
+/// Only `http://` and `https://` URLs with a non-empty valid host (including
+/// optional valid ports and bracketed IPv6 literals) and no whitespace,
+/// control characters, or shell/quoting metacharacters are allowed.
 ///
 /// ```
 /// use dcc_cua_sdk::desktop::validate_open_url;
 ///
 /// assert!(validate_open_url("https://github.com/dcc-mcp/dcc-cua").is_ok());
+/// assert!(validate_open_url("http://[::1]:8080/health").is_ok());
+/// assert!(validate_open_url("https://:443").is_err());
 /// assert!(validate_open_url("file:///etc/passwd").is_err());
 /// assert!(validate_open_url("javascript:alert(1)").is_err());
 /// ```
@@ -1255,15 +1357,6 @@ pub fn validate_open_url(raw: &str) -> Result<&str, String> {
     if url.len() < 8 || url.len() > MAX_OPEN_URL_LEN {
         return Err("URL length out of range".into());
     }
-    let lower = url.to_ascii_lowercase();
-    let host_part = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"))
-        .ok_or_else(|| "only http:// and https:// URLs are allowed".to_owned())?;
-    let host = host_part.split(['/', '?', '#']).next().unwrap_or("");
-    if host.is_empty() || host.starts_with('.') {
-        return Err("URL host is empty or invalid".into());
-    }
     if url.chars().any(|c| {
         c.is_control()
             || c.is_whitespace()
@@ -1271,6 +1364,13 @@ pub fn validate_open_url(raw: &str) -> Result<&str, String> {
     }) {
         return Err("URL contains disallowed characters".into());
     }
+    let lower = url.to_ascii_lowercase();
+    let host_part = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .ok_or_else(|| "only http:// and https:// URLs are allowed".to_owned())?;
+    let authority = host_part.split(['/', '?', '#']).next().unwrap_or("");
+    validate_url_authority(authority)?;
     Ok(url)
 }
 
@@ -1382,10 +1482,10 @@ pub fn launch_app_detached(app_label: &str) -> Result<DetachedLaunchOutcome, Str
                             .and_then(windows_exe_stem)
                             .map(strip_launcher_suffix)
                             .map(str::to_owned)
-                    });
+                    })?;
                 crate::native::wait_for_window(&crate::native::WaitForWindowQuery {
                     pid: None,
-                    process_name: expected_proc,
+                    process_name: Some(expected_proc),
                     title_contains: None,
                     timeout_ms: Some(12_000),
                 })
@@ -1433,34 +1533,35 @@ pub fn launch_app_detached(app_label: &str) -> Result<DetachedLaunchOutcome, Str
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        if trimmed.starts_with('-')
-            || trimmed.contains("..")
-            || trimmed.contains(['/', '\\'])
-            || !trimmed
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '))
-        {
-            return Err("invalid desktop entry label".into());
+        let candidates = linux_desktop_id_candidates(trimmed)?;
+        let mut last_err = String::new();
+        for desktop_id in candidates {
+            match std::process::Command::new("gtk-launch")
+                .arg(&desktop_id)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+            {
+                Ok(status) if status.success() => {
+                    return Ok(DetachedLaunchOutcome {
+                        app_label: trimmed.to_owned(),
+                        pid: None,
+                        launch_tier: "xdg_launch".into(),
+                        target: desktop_id,
+                    });
+                }
+                Ok(status) => {
+                    last_err = format!("gtk-launch `{desktop_id}` exited with status {status}");
+                }
+                Err(err) => {
+                    return Err(format!(
+                        "failed to launch `{desktop_id}` via gtk-launch: {err}"
+                    ));
+                }
+            }
         }
-        let desktop_id = format!("{}.desktop", trimmed.to_ascii_lowercase().replace(' ', "-"));
-        let status = std::process::Command::new("gtk-launch")
-            .arg(&desktop_id)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map_err(|err| format!("failed to launch `{desktop_id}` via gtk-launch: {err}"))?;
-        if !status.success() {
-            return Err(format!(
-                "gtk-launch `{desktop_id}` exited with status {status}"
-            ));
-        }
-        Ok(DetachedLaunchOutcome {
-            app_label: trimmed.to_owned(),
-            pid: None,
-            launch_tier: "xdg_launch".into(),
-            target: desktop_id,
-        })
+        Err(last_err)
     }
 
     #[cfg(not(any(windows, unix)))]
@@ -1468,6 +1569,42 @@ pub fn launch_app_detached(app_label: &str) -> Result<DetachedLaunchOutcome, Str
         let _ = trimmed;
         Err("launch_app_detached is unsupported on this platform".into())
     }
+}
+
+/// Build ordered Freedesktop `.desktop` ID candidates for a Linux `gtk-launch`
+/// lookup, preserving exact case first (for reverse-DNS IDs such as
+/// `org.example.CaseApp.desktop`) and falling back to lowercase when distinct.
+pub fn linux_desktop_id_candidates(label: &str) -> Result<Vec<String>, String> {
+    let trimmed = label.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_APP_LABEL_LEN
+        || trimmed.chars().any(char::is_control)
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.contains(['/', '\\'])
+        || !trimmed
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '))
+    {
+        return Err("invalid desktop entry label".into());
+    }
+    let stem = if trimmed.len() > ".desktop".len()
+        && trimmed[trimmed.len() - ".desktop".len()..].eq_ignore_ascii_case(".desktop")
+    {
+        &trimmed[..trimmed.len() - ".desktop".len()]
+    } else {
+        trimmed
+    };
+    if stem.is_empty() || stem.ends_with('.') {
+        return Err("invalid desktop entry label".into());
+    }
+    let exact = format!("{}.desktop", stem.replace(' ', "-"));
+    let lower = format!("{}.desktop", stem.to_ascii_lowercase().replace(' ', "-"));
+    let mut out = vec![exact];
+    if out[0] != lower {
+        out.push(lower);
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -1511,8 +1648,10 @@ pub fn format_ui_snapshot_prompt(
     }
     let mut lines = Vec::new();
     if let Some(ref url) = snapshot.document_url {
-        let title = snapshot.document_title.as_deref().unwrap_or("");
-        lines.push(format!("ACTIVE_DOCUMENT: title=\"{title}\" url=\"{url}\""));
+        let title = serde_json::to_string(snapshot.document_title.as_deref().unwrap_or(""))
+            .unwrap_or_else(|_| "\"\"".to_owned());
+        let encoded_url = serde_json::to_string(url).unwrap_or_else(|_| "\"\"".to_owned());
+        lines.push(format!("ACTIVE_DOCUMENT: title={title} url={encoded_url}"));
     }
     if !snapshot.elements.is_empty() && max_elements > 0 {
         let mut items = Vec::new();

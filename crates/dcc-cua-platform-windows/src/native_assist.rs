@@ -310,6 +310,67 @@ pub struct NativeUiSnapshot {
     pub elapsed_ms: u64,
 }
 
+fn is_valid_url_host(host: &str) -> bool {
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    host.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+}
+
+fn validate_url_authority(authority: &str) -> Result<(), String> {
+    if authority.is_empty() {
+        return Err("URL host is empty or invalid".into());
+    }
+    let hostport = match authority.rsplit_once('@') {
+        Some((userinfo, rest)) => {
+            if userinfo.is_empty() || rest.is_empty() {
+                return Err("URL authority is empty or invalid".into());
+            }
+            rest
+        }
+        None => authority,
+    };
+    if let Some(rest) = hostport.strip_prefix('[') {
+        let Some((ipv6, after)) = rest.split_once(']') else {
+            return Err("URL IPv6 host is missing closing bracket".into());
+        };
+        if ipv6.is_empty()
+            || !ipv6.contains(':')
+            || !ipv6
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
+        {
+            return Err("URL IPv6 host is invalid".into());
+        }
+        if !after.is_empty() {
+            let Some(port_str) = after.strip_prefix(':') else {
+                return Err("URL authority has trailing characters after IPv6 host".into());
+            };
+            if port_str.parse::<u16>().ok().is_none_or(|p| p == 0) {
+                return Err("URL port is invalid".into());
+            }
+        }
+        return Ok(());
+    }
+    if hostport.contains(['[', ']']) {
+        return Err("URL host contains unexpected brackets".into());
+    }
+    let (host, port) = match hostport.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (hostport, None),
+    };
+    if !is_valid_url_host(host) {
+        return Err("URL host is empty or invalid".into());
+    }
+    if let Some(port_str) = port
+        && port_str.parse::<u16>().ok().is_none_or(|p| p == 0)
+    {
+        return Err("URL port is invalid".into());
+    }
+    Ok(())
+}
+
 /// Strictly validate an external web URL before handing it to `ShellExecuteW`.
 /// Only `http://` and `https://` URLs without control chars, whitespace, or
 /// shell/quoting delimiters are accepted.
@@ -318,15 +379,6 @@ pub fn validate_open_url(raw: &str) -> Result<&str, String> {
     if url.len() < 8 || url.len() > MAX_URL_LEN {
         return Err("URL length out of range".into());
     }
-    let lower = url.to_ascii_lowercase();
-    let host_part = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"))
-        .ok_or_else(|| "only http:// and https:// URLs are allowed".to_owned())?;
-    let host = host_part.split(['/', '?', '#']).next().unwrap_or("");
-    if host.is_empty() || host.starts_with('.') {
-        return Err("URL host is empty or invalid".into());
-    }
     if url.chars().any(|c| {
         c.is_control()
             || c.is_whitespace()
@@ -334,6 +386,13 @@ pub fn validate_open_url(raw: &str) -> Result<&str, String> {
     }) {
         return Err("URL contains disallowed characters".into());
     }
+    let lower = url.to_ascii_lowercase();
+    let host_part = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .ok_or_else(|| "only http:// and https:// URLs are allowed".to_owned())?;
+    let authority = host_part.split(['/', '?', '#']).next().unwrap_or("");
+    validate_url_authority(authority)?;
     Ok(url)
 }
 

@@ -19,6 +19,10 @@ use rstest::rstest;
     Some(r"C:\Windows\System32\notepad.exe")
 )]
 #[case(r"C:\Apps\app.exe 参数", Some(r"C:\Apps\app.exe"))]
+#[case(
+    r"C:\Apps\app.exe --helper=C:\Tools\helper.exe",
+    Some(r"C:\Apps\app.exe")
+)]
 #[case(r"C:\Apps\测试测试a.exe", Some(r"C:\Apps\测试测试a.exe"))]
 #[case(r"C:\Apps\测试-launcher.exe", Some(r"C:\Apps\测试-launcher.exe"))]
 #[case(

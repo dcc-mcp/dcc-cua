@@ -303,8 +303,6 @@ pub fn extract_windows_exe(raw: &str) -> Option<String> {
     let exe = if let Some(rest) = trimmed.strip_prefix('"') {
         let end = rest.find('"')?;
         &rest[..end]
-    } else if has_exe_suffix(trimmed) {
-        trimmed
     } else {
         let lower = trimmed.to_ascii_lowercase();
         let mut search_from = 0;
