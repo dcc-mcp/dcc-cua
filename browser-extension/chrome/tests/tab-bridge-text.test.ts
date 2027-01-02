@@ -7,6 +7,11 @@ import { runInNewContext } from "node:vm";
 import { validateContentCommand } from "../content-protocol.ts";
 import { isObject, PROTOCOL_SCHEMA } from "../protocol.ts";
 import { snapshotElementName } from "../snapshot-name.ts";
+import {
+  computeSemanticSnapshotDiff,
+  matchSelectOption,
+  normalizeStrictBoolean,
+} from "../snapshot-diff.ts";
 import { BrowserSwarmOverlay } from "../swarm-overlay.ts";
 
 const bridge = stripTypeScriptTypes(readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
@@ -80,7 +85,8 @@ function editor(kind: "input" | "textarea" | "editable" = "input") {
   runInNewContext(bridge, {
     browser: { runtime: { onMessage: { addListener(fn: Listener) { listener = fn; } } } },
     defineUnlistedScript: (fn: () => void) => fn(), validateContentCommand, isObject,
-    snapshotElementName, BrowserSwarmOverlay, Event, InputEvent, document,
+    snapshotElementName, computeSemanticSnapshotDiff, matchSelectOption, normalizeStrictBoolean,
+    BrowserSwarmOverlay, Event, InputEvent, document,
     location: { origin: "https://example.test", href: "https://example.test/editor" },
     window: { innerWidth: 800, innerHeight: 600 }, crypto: { randomUUID },
     HTMLElement: Element, HTMLInputElement: Input, HTMLTextAreaElement: Textarea,

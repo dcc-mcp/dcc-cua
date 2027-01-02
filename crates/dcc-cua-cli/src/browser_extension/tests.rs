@@ -167,3 +167,62 @@ fn refresh_stale_manifest_repairs_dead_path_without_altering_origins() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[rstest]
+#[case("chrome-extension://hmeciioibcmnheigjeeiojjgodaccnlm/", true)]
+#[case("moz-extension://hmeciioibcmnheigjeeiojjgodaccnlm/", true)]
+#[case("hmeciioibcmnheigjeeiojjgodaccnlm", true)]
+#[case("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", false)]
+#[case("https://evil.example/", false)]
+#[case("", false)]
+fn validate_native_hello_caller_verifies_extension_origin_before_ack(
+    #[case] invocation_origin: &str,
+    #[case] expected_ok: bool,
+) {
+    let valid_hello = json!({
+        "schema": "dcc-cua.browser-extension.v1",
+        "type": "hello",
+        "extension": { "id": "hmeciioibcmnheigjeeiojjgodaccnlm", "version": "0.10.1" }
+    });
+    assert_eq!(
+        validate_native_hello_caller(&valid_hello, invocation_origin).is_ok(),
+        expected_ok
+    );
+
+    let wrong_schema = json!({
+        "schema": "wrong.schema.v0",
+        "type": "hello",
+        "extension": { "id": "hmeciioibcmnheigjeeiojjgodaccnlm" }
+    });
+    assert!(
+        validate_native_hello_caller(
+            &wrong_schema,
+            "chrome-extension://hmeciioibcmnheigjeeiojjgodaccnlm/"
+        )
+        .is_err()
+    );
+}
+
+#[rstest]
+fn resolve_browser_parent_pid_unwraps_shell_wrappers_and_guards_cycles() {
+    use std::collections::HashMap;
+
+    let mut normal = HashMap::new();
+    normal.insert(400, (300, "dcc-cua.exe".to_owned()));
+    normal.insert(300, (200, "cmd.exe".to_owned()));
+    normal.insert(200, (100, "conhost.exe".to_owned()));
+    normal.insert(100, (1, "chrome.exe".to_owned()));
+    assert_eq!(resolve_browser_parent_pid(400, &normal), Some(100));
+
+    // Cyclic shell parent chain must terminate cleanly without spinning.
+    let mut cyclic = HashMap::new();
+    cyclic.insert(500, (501, "dcc-cua.exe".to_owned()));
+    cyclic.insert(501, (502, "cmd.exe".to_owned()));
+    cyclic.insert(502, (501, "conhost.exe".to_owned()));
+    assert_eq!(resolve_browser_parent_pid(500, &cyclic), Some(501));
+
+    // Self-parenting PID returns None.
+    let mut self_loop = HashMap::new();
+    self_loop.insert(600, (600, "dcc-cua.exe".to_owned()));
+    assert_eq!(resolve_browser_parent_pid(600, &self_loop), None);
+}

@@ -872,7 +872,7 @@ export default defineBackground(() => {
       addListener?: (
         fn: (
           message: unknown,
-          sender: { id?: string; url?: string; tab?: { id?: number } },
+          sender: { id?: string; url?: string; frameId?: number; tab?: { id?: number } },
           sendResponse: (value: unknown) => void,
         ) => boolean | void,
       ) => void;
@@ -887,11 +887,24 @@ export default defineBackground(() => {
     const optionsUrl = runtimeApi.getURL("options.html");
     return sender.url === optionsUrl || sender.url.startsWith(`${optionsUrl}?`) || sender.url.startsWith(`${optionsUrl}#`);
   }
+  function isTrustedPairedTabSender(sender: {
+    id?: string;
+    frameId?: number;
+    tab?: { id?: number };
+  }): boolean {
+    if (sender.id && runtimeApi.id && sender.id !== runtimeApi.id) return false;
+    if (typeof sender.frameId === "number" && sender.frameId !== 0) return false;
+    return typeof sender.tab?.id === "number" && sender.tab.id === nativePortTabId;
+  }
   const runtimeOnMessage = runtimeApi.onMessage;
   if (typeof runtimeOnMessage?.addListener === "function") {
     runtimeOnMessage.addListener((message, sender, sendResponse) => {
       if (!isObject(message) || typeof message.type !== "string") return false;
       if (message.type === "dcc_cua_open_panel") {
+        if (!isTrustedOptionsSender(sender) && !isTrustedPairedTabSender(sender)) {
+          sendResponse({ ok: false });
+          return false;
+        }
         if (typeof runtimeApi.openOptionsPage === "function") {
           void Promise.resolve(runtimeApi.openOptionsPage()).catch(() => {});
         }
@@ -900,8 +913,13 @@ export default defineBackground(() => {
       }
       if (message.type === "dcc_cua_user_unpair") {
         const isOptions = isTrustedOptionsSender(sender);
+        const isPairedTab = !isOptions && isTrustedPairedTabSender(sender);
+        if (!isOptions && !isPairedTab) {
+          sendResponse({ ok: false });
+          return false;
+        }
         const targetTabId = isOptions ? nativePortTabId : sender.tab?.id;
-        if (typeof targetTabId === "number" && (isOptions || targetTabId === nativePortTabId)) {
+        if (typeof targetTabId === "number" && targetTabId === nativePortTabId) {
           clearTabPairing(targetTabId);
           recordAction("unpair", "", "user disconnected", "ok");
           void browser.tabs.sendMessage(targetTabId, { type: "dcc_cua_session_unpaired" }).catch(() => {});
@@ -910,15 +928,21 @@ export default defineBackground(() => {
         return false;
       }
       if (message.type === "dcc_cua_tab_human_activity") {
-        if (sender.tab?.id === nativePortTabId) taskTabs.humanActivity();
+        if (!isTrustedPairedTabSender(sender)) {
+          sendResponse({ ok: false });
+          return false;
+        }
+        taskTabs.humanActivity();
         sendResponse({ ok: true });
         return false;
       }
       if (message.type === "dcc_cua_tab_pause_changed") {
-        if (sender.tab?.id !== undefined && sender.tab.id === nativePortTabId) {
-          humanPaused = Boolean(message.paused);
-          void setStatus(currentStatus).catch(() => {});
+        if (!isTrustedPairedTabSender(sender)) {
+          sendResponse({ ok: false });
+          return false;
         }
+        humanPaused = Boolean(message.paused);
+        void setStatus(currentStatus).catch(() => {});
         sendResponse({ ok: true, paused: humanPaused });
         return false;
       }

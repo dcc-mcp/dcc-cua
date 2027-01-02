@@ -1,4 +1,9 @@
 import { isObject, type Pairing } from "./protocol.ts";
+import {
+  computeAxTreeDiff,
+  normalizeStrictBoolean,
+  type StructuralTreeDiff,
+} from "./snapshot-diff.ts";
 
 export const ENHANCED_MODE_STORAGE_KEY = "dcc_cua_enhanced_mode_v1";
 export const CAPABILITY_CDP_ENHANCED = "cdp_enhanced_opt_in_v1";
@@ -86,6 +91,7 @@ export type CdpEnhancedController = {
     nodes: PrunedAxNode[];
     total_seen: number;
     truncated: boolean;
+    diff?: StructuralTreeDiff;
   }>;
 };
 
@@ -160,10 +166,12 @@ export function pruneAccessibilityTree(
     const props = Array.isArray(item.properties) ? item.properties : [];
     let focused = false;
     let disabled = false;
+    let isProtected = false;
     for (const prop of props) {
       if (!isObject(prop) || !isObject(prop.value)) continue;
-      if (prop.name === "focused") focused = Boolean(prop.value.value);
-      if (prop.name === "disabled") disabled = Boolean(prop.value.value);
+      if (prop.name === "focused") focused = normalizeStrictBoolean(prop.value.value);
+      if (prop.name === "disabled") disabled = normalizeStrictBoolean(prop.value.value);
+      if (prop.name === "protected") isProtected = normalizeStrictBoolean(prop.value.value);
     }
     const backendDomNodeId =
       typeof item.backendDOMNodeId === "number" && Number.isSafeInteger(item.backendDOMNodeId)
@@ -173,7 +181,7 @@ export function pruneAccessibilityTree(
       node_id: typeof item.nodeId === "string" ? item.nodeId.slice(0, 128) : String(totalSeen),
       role: role.slice(0, 64),
       name: name.slice(0, 256),
-      value: value !== null ? value.slice(0, 256) : null,
+      value: isProtected ? null : value !== null ? value.slice(0, 256) : null,
       backend_dom_node_id: backendDomNodeId,
       focused,
       disabled,
@@ -186,11 +194,13 @@ export function pruneAccessibilityTree(
 export function createCdpEnhancedController(api: CdpBrowserApi): CdpEnhancedController {
   let lease: EnhancedOriginLease = { ...DEFAULT_ENHANCED_LEASE };
   const attachedTabs = new Set<number>();
+  const lastAxSnapshots = new Map<number, { origin: string; nodes: PrunedAxNode[] }>();
 
   if (typeof api.debugger?.onDetach?.addListener === "function") {
     api.debugger.onDetach.addListener((source) => {
       if (typeof source.tabId === "number") {
         attachedTabs.delete(source.tabId);
+        lastAxSnapshots.delete(source.tabId);
       }
     });
   }
@@ -279,6 +289,7 @@ export function createCdpEnhancedController(api: CdpBrowserApi): CdpEnhancedCont
   }
 
   async function detachTab(tabId: number): Promise<void> {
+    lastAxSnapshots.delete(tabId);
     if (!attachedTabs.has(tabId)) return;
     attachedTabs.delete(tabId);
     if (typeof api.debugger?.detach === "function") {
@@ -398,11 +409,18 @@ export function createCdpEnhancedController(api: CdpBrowserApi): CdpEnhancedCont
         Array.isArray(raw?.nodes) ? raw.nodes : [],
         input.maxNodes ?? MAX_CDP_AX_NODES,
       );
+      const previous = lastAxSnapshots.get(input.tabId);
+      const diff =
+        previous && previous.origin === input.origin
+          ? computeAxTreeDiff(previous.nodes, pruned.nodes)
+          : undefined;
+      lastAxSnapshots.set(input.tabId, { origin: input.origin, nodes: pruned.nodes });
       return {
         source: "cdp_ax_tree",
         tab_id: input.tabId,
         origin: input.origin,
         ...pruned,
+        ...(diff ? { diff } : {}),
       };
     },
   };

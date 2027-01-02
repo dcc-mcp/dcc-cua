@@ -52,4 +52,15 @@ test("snapshot names fall back to text only when metadata is absent", () => {
     }),
     "",
   );
+  assert.equal(
+    snapshotElementName({
+      ariaLabel: null,
+      alt: null,
+      title: null,
+      placeholder: null,
+      innerText: "",
+      hostLabel: "  Shadow   Host   Action  ",
+    }),
+    "Shadow Host Action",
+  );
 });

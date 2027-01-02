@@ -11,13 +11,16 @@ pub use dcc_cua_platform_windows::native_session::escape_pressed_now;
 pub use dcc_cua_platform_windows::{
     CoordinateSpace, HardwareEncoderInfo, HardwareEncoderInventory, HardwareEncoderVendor,
     HardwareVideoCodec, HighResSleeper, InstalledAppInfo, InstalledAppsCatalog, KeyboardCadence,
-    LaunchAppRequest, LaunchAppResult, NativeAction, NativeActionResult, NativeCapturedFrame,
-    NativeRuntimeCapabilities, NativeSession, NativeSessionConfig, NativeSessionError,
-    NativeUiElement, NativeUiSnapshot, NativeWindowInfo, PointerPacing, ScheduledPoint,
+    LaunchAppRequest, LaunchAppResult, MAX_UIA_SNAPSHOT_DEPTH, MAX_UIA_SNAPSHOT_NODES,
+    MIN_UIA_SNAPSHOT_DEPTH, MIN_UIA_SNAPSHOT_NODES, NativeAction, NativeActionResult,
+    NativeCapturedFrame, NativeRuntimeCapabilities, NativeSession, NativeSessionConfig,
+    NativeSessionError, NativeUiElement, NativeUiElementChange, NativeUiElementSummary,
+    NativeUiSnapshot, NativeUiSnapshotDiff, NativeWindowInfo, PointerPacing, ScheduledPoint,
     TrajectoryEvent, TrajectoryPhase, WaitForWindowQuery, WindowsPointerButton,
-    capture_desktop_frame, critically_damped_ease, effective_flight_distance,
-    enumerate_hardware_encoders, extract_interactive_ui_elements, extract_windows_exe,
-    flight_duration_ms, interpolate_drag_eased, interpolate_stroke_hermite,
+    capture_desktop_frame, clamp_uia_snapshot_limits, clear_warm_uia_session_cache,
+    click_button_hold_ms, click_post_move_settle_ms, critically_damped_ease, diff_ui_snapshots,
+    effective_flight_distance, enumerate_hardware_encoders, extract_interactive_ui_elements,
+    extract_windows_exe, flight_duration_ms, interpolate_drag_eased, interpolate_stroke_hermite,
     is_tray_main_window_candidate, launch_app, launch_via_start_menu, list_installed_apps,
     list_visible_windows, open_url, parse_windows_lnk_candidates, probe_runtime_capabilities,
     resolve_windows_lnk_target, sample_approach_flight, snapshot_ui_elements, validate_open_url,
@@ -375,6 +378,82 @@ mod fallback {
         pub document_url: Option<String>,
         pub elements: Vec<NativeUiElement>,
         pub elapsed_ms: u64,
+    }
+
+    pub const MIN_UIA_SNAPSHOT_NODES: u32 = 24;
+    pub const MAX_UIA_SNAPSHOT_NODES: u32 = 320;
+    pub const MIN_UIA_SNAPSHOT_DEPTH: u32 = 2;
+    pub const MAX_UIA_SNAPSHOT_DEPTH: u32 = 16;
+
+    #[must_use]
+    pub const fn clamp_uia_snapshot_limits(max_nodes: u32, max_depth: u32) -> (u32, u32) {
+        let nodes = if max_nodes < MIN_UIA_SNAPSHOT_NODES {
+            MIN_UIA_SNAPSHOT_NODES
+        } else if max_nodes > MAX_UIA_SNAPSHOT_NODES {
+            MAX_UIA_SNAPSHOT_NODES
+        } else {
+            max_nodes
+        };
+        let depth = if max_depth < MIN_UIA_SNAPSHOT_DEPTH {
+            MIN_UIA_SNAPSHOT_DEPTH
+        } else if max_depth > MAX_UIA_SNAPSHOT_DEPTH {
+            MAX_UIA_SNAPSHOT_DEPTH
+        } else {
+            max_depth
+        };
+        (nodes, depth)
+    }
+
+    #[must_use]
+    pub const fn click_post_move_settle_ms(pacing: PointerPacing) -> u64 {
+        match pacing {
+            PointerPacing::Instant => 2,
+            PointerPacing::Fast | PointerPacing::Balanced | PointerPacing::Deliberate => 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn click_button_hold_ms(pacing: PointerPacing) -> u64 {
+        match pacing {
+            PointerPacing::Instant => 6,
+            PointerPacing::Fast => 12,
+            PointerPacing::Balanced => 24,
+            PointerPacing::Deliberate => 40,
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NativeUiElementSummary {
+        pub id: u32,
+        pub role: String,
+        pub name: String,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NativeUiElementChange {
+        pub id: u32,
+        pub role: String,
+        pub name: String,
+        pub changes: Vec<String>,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NativeUiSnapshotDiff {
+        pub added: Vec<NativeUiElementSummary>,
+        pub changed: Vec<NativeUiElementChange>,
+        pub removed: Vec<NativeUiElementSummary>,
+        pub unchanged_count: usize,
+        pub compact: Vec<String>,
+    }
+
+    pub fn clear_warm_uia_session_cache() {}
+
+    #[must_use]
+    pub fn diff_ui_snapshots(
+        _previous: &NativeUiSnapshot,
+        _current: &NativeUiSnapshot,
+    ) -> NativeUiSnapshotDiff {
+        NativeUiSnapshotDiff::default()
     }
 
     pub fn open_url(_url: &str) -> Result<(), String> {

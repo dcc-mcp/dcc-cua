@@ -97,3 +97,73 @@ fn streaming_native_actions_roundtrip_serde() {
         assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
     }
 }
+
+#[rstest]
+#[case(PointerPacing::Instant, 2, 6)]
+#[case(PointerPacing::Fast, 0, 12)]
+#[case(PointerPacing::Balanced, 0, 24)]
+#[case(PointerPacing::Deliberate, 0, 40)]
+fn click_pacing_timings_prevent_zero_ms_instant_click_drops(
+    #[case] pacing: PointerPacing,
+    #[case] expected_settle: u64,
+    #[case] expected_hold: u64,
+) {
+    let settle = click_post_move_settle_ms(pacing);
+    let hold = click_button_hold_ms(pacing);
+    assert_eq!(settle, expected_settle);
+    assert_eq!(hold, expected_hold);
+    assert!(hold >= 6, "mouse button hold must never be 0 ms");
+    if pacing == PointerPacing::Instant {
+        assert!(
+            settle + hold < 15,
+            "instant click total dwell must remain < 15 ms"
+        );
+    }
+}
+
+#[rstest]
+fn pm_v2_dpi_guard_upgrades_unaware_thread_and_restores_previous_context() {
+    use windows::Win32::UI::HiDpi::{
+        AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        DPI_AWARENESS_CONTEXT_UNAWARE, GetThreadDpiAwarenessContext, SetThreadDpiAwarenessContext,
+    };
+
+    // Run on a dedicated thread so process/test-runner thread DPI state is never perturbed.
+    std::thread::spawn(|| {
+        let original = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) };
+        assert!(!original.0.is_null());
+        assert!(unsafe {
+            AreDpiAwarenessContextsEqual(
+                GetThreadDpiAwarenessContext(),
+                DPI_AWARENESS_CONTEXT_UNAWARE,
+            )
+            .as_bool()
+        });
+
+        {
+            let guard = PmV2DpiGuard::enter();
+            assert!(guard.is_active());
+            assert!(guard.is_pm_v2());
+            assert!(unsafe {
+                AreDpiAwarenessContextsEqual(
+                    GetThreadDpiAwarenessContext(),
+                    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                )
+                .as_bool()
+            });
+        }
+
+        assert!(unsafe {
+            AreDpiAwarenessContextsEqual(
+                GetThreadDpiAwarenessContext(),
+                DPI_AWARENESS_CONTEXT_UNAWARE,
+            )
+            .as_bool()
+        });
+        unsafe {
+            let _ = SetThreadDpiAwarenessContext(original);
+        }
+    })
+    .join()
+    .expect("DPI guard thread");
+}

@@ -16,6 +16,13 @@ import {
 } from "../protocol";
 import { snapshotElementName } from "../snapshot-name";
 import {
+  computeSemanticSnapshotDiff,
+  matchSelectOption,
+  normalizeStrictBoolean,
+  type DiffableSnapshotRef,
+  type SelectOptionCandidate,
+} from "../snapshot-diff";
+import {
   BrowserSwarmOverlay,
   type SwarmCursorEvent,
   type SwarmOverlaySettings,
@@ -37,6 +44,8 @@ type BridgeState = {
   documentUrl: string | null;
   generation: number;
   snapshotId: string | null;
+  previousSnapshotId: string | null;
+  previousSnapshotRefs: DiffableSnapshotRef[] | null;
   refs: Map<string, RefEntry>;
   stagedUpload: StagedUpload | null;
 };
@@ -227,12 +236,62 @@ export default defineUnlistedScript(() => {
     documentUrl: null,
     generation: 0,
     snapshotId: null,
+    previousSnapshotId: null,
+    previousSnapshotRefs: null,
     refs: new Map(),
     stagedUpload: null,
   };
 
   function isFileInput(element: HTMLElement): element is HTMLInputElement {
     return element instanceof HTMLInputElement && element.type === "file";
+  }
+
+  function isSelectElement(element: HTMLElement): element is HTMLSelectElement {
+    return (
+      (typeof HTMLSelectElement === "function" && element instanceof HTMLSelectElement) ||
+      element.tagName === "SELECT"
+    );
+  }
+
+  function collectSelectOptions(element: HTMLSelectElement): SelectOptionCandidate[] {
+    const rawOptions: Array<Record<string, unknown>> =
+      element.options && typeof element.options.length === "number"
+        ? Array.from(element.options as unknown as ArrayLike<Record<string, unknown>>)
+        : typeof element.querySelectorAll === "function"
+          ? Array.from(
+              element.querySelectorAll("option") as unknown as ArrayLike<Record<string, unknown>>,
+            )
+          : [];
+    const options: SelectOptionCandidate[] = [];
+    for (let i = 0; i < rawOptions.length; i += 1) {
+      const opt = rawOptions[i];
+      if (!opt) continue;
+      const value = typeof opt.value === "string" ? opt.value : "";
+      const label = boundedText(
+        (typeof opt.label === "string" && opt.label) || opt.textContent || value,
+        64,
+      );
+      options.push({
+        index: i,
+        value,
+        label,
+        disabled: normalizeStrictBoolean(opt.disabled),
+        selected: normalizeStrictBoolean(opt.selected),
+      });
+    }
+    if (options.length > 0 && !options.some((opt) => opt.selected)) {
+      const selectedIdx =
+        typeof element.selectedIndex === "number" && Number.isInteger(element.selectedIndex)
+          ? element.selectedIndex
+          : -1;
+      if (selectedIdx >= 0 && selectedIdx < options.length) {
+        options[selectedIdx]!.selected = true;
+      } else if (typeof element.value === "string") {
+        const byValue = options.find((opt) => opt.value === element.value);
+        if (byValue) byValue.selected = true;
+      }
+    }
+    return options;
   }
 
   function decodeBase64(encoded: string): Uint8Array {
@@ -288,41 +347,18 @@ export default defineUnlistedScript(() => {
     return element.shadowRoot ?? null;
   }
 
-  function collectCandidates(selectors: string, limit: number): HTMLElement[] {
-    const results: HTMLElement[] = [];
-    const seen = new Set<HTMLElement>();
-    const roots: Array<Document | ShadowRoot> = [document];
-    const maxShadowRoots = 64;
-    let visitedRoots = 0;
-
-    while (roots.length > 0 && results.length <= limit && visitedRoots < maxShadowRoots) {
-      const root = roots.shift();
-      if (!root) break;
-      visitedRoots += 1;
-
-      const matched = root.querySelectorAll<HTMLElement>(selectors);
-      for (let i = 0; i < matched.length && results.length <= limit; i += 1) {
-        const el = matched[i];
-        if (el && !seen.has(el)) {
-          seen.add(el);
-          results.push(el);
-        }
-      }
-
-      if (results.length <= limit && typeof root.querySelectorAll === "function") {
-        // Discover nested open/closed Shadow DOM hosts within a bounded budget.
-        const all = root.querySelectorAll("*");
-        const hostScanLimit = Math.min(all.length, 400);
-        for (let i = 0; i < hostScanLimit && roots.length + visitedRoots < maxShadowRoots; i += 1) {
-          const host = all[i];
-          if (!host) continue;
-          const shadow = resolveShadowRoot(host);
-          if (shadow) roots.push(shadow);
-        }
-      }
+  function deepActiveElement(): Element | null {
+    const visitedRoots = new Set<Document | ShadowRoot>();
+    let root: Document | ShadowRoot | null = document;
+    let active: Element | null = null;
+    while (root && !visitedRoots.has(root)) {
+      visitedRoots.add(root);
+      const next = (root as { activeElement?: Element | null }).activeElement ?? null;
+      if (!next) break;
+      active = next;
+      root = resolveShadowRoot(next);
     }
-
-    return results;
+    return active;
   }
 
   function isSensitiveTextTarget(element: Element): boolean {
@@ -339,19 +375,31 @@ export default defineUnlistedScript(() => {
   function mayReadNameText(element: Element): boolean {
     return element !== document.body && element !== document.documentElement &&
       element.tagName !== "INPUT" && element.tagName !== "TEXTAREA" &&
+      element.tagName !== "SELECT" &&
       !(element as HTMLElement).isContentEditable &&
       !TYPABLE_ROLES.has(element.getAttribute("role")?.toLowerCase() ?? "") &&
       !isSensitiveTextTarget(element) &&
       !element.closest?.(EDITOR_TEXT_SELECTOR) && !element.querySelector?.(EDITOR_TEXT_SELECTOR);
   }
 
+  function lookupElementById(element: Element, id: string): Element | null {
+    if (typeof element.getRootNode === "function") {
+      const root = element.getRootNode() as { getElementById?: (id: string) => Element | null } | null;
+      if (root && root !== document && typeof root.getElementById === "function") {
+        const scoped = root.getElementById(id);
+        if (scoped) return scoped;
+      }
+    }
+    return typeof document.getElementById === "function" ? document.getElementById(id) : null;
+  }
+
   function labelledByText(element: HTMLElement): string {
-    const ids = element.getAttribute("aria-labelledby");
-    if (!ids || typeof document.getElementById !== "function") return "";
+    const ids = element.getAttribute?.("aria-labelledby");
+    if (!ids) return "";
     const parts: string[] = [];
     for (const id of ids.trim().split(/\s+/u)) {
       if (!id) continue;
-      const target = document.getElementById(id);
+      const target = lookupElementById(element, id);
       const text = target && mayReadNameText(target) ? target.textContent?.trim() : "";
       if (text) parts.push(text);
       if (parts.join(" ").length >= MAX_NAME_CHARS) break;
@@ -361,17 +409,52 @@ export default defineUnlistedScript(() => {
 
   function associatedLabelText(element: HTMLElement): string {
     const id = element.getAttribute("id");
-    if (!id || typeof document.querySelector !== "function") return "";
+    if (!id) return "";
     if (!element.matches("input,textarea,select")) return "";
     try {
       const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
         ? CSS.escape(id)
         : id.replace(/["\\]/gu, "\\$&");
-      const label = document.querySelector(`label[for="${escaped}"]`);
+      const selector = `label[for="${escaped}"]`;
+      if (typeof element.getRootNode === "function") {
+        const root = element.getRootNode() as { querySelector?: (sel: string) => Element | null } | null;
+        if (root && root !== document && typeof root.querySelector === "function") {
+          const scopedLabel = root.querySelector(selector);
+          if (scopedLabel && mayReadNameText(scopedLabel)) {
+            return scopedLabel.textContent?.trim() ?? "";
+          }
+        }
+      }
+      if (typeof document.querySelector !== "function") return "";
+      const label = document.querySelector(selector);
       return label && mayReadNameText(label) ? label.textContent?.trim() ?? "" : "";
     } catch {
       return "";
     }
+  }
+
+  function shadowHostLabel(element: HTMLElement): string {
+    const visitedHosts = new Set<Element>();
+    let current: Element = element;
+    for (let depth = 0; depth < 8; depth += 1) {
+      const root = typeof current.getRootNode === "function" ? current.getRootNode() : null;
+      const host =
+        root && root !== document && isObject(root) && "host" in root
+          ? ((root as unknown as ShadowRoot).host as HTMLElement | null | undefined)
+          : null;
+      if (!host || visitedHosts.has(host)) break;
+      visitedHosts.add(host);
+      const candidate =
+        host.getAttribute?.("aria-label") ||
+        host.getAttribute?.("label") ||
+        labelledByText(host) ||
+        host.getAttribute?.("title");
+      if (candidate && candidate.trim()) {
+        return candidate;
+      }
+      current = host;
+    }
+    return "";
   }
 
   function elementRole(element: HTMLElement): string {
@@ -406,14 +489,21 @@ export default defineUnlistedScript(() => {
     if (ariaLabel || alt || title || placeholder) {
       return snapshotElementName({ ariaLabel, alt, title, placeholder });
     }
-    if (!mayReadNameText(element)) return "";
-    const textContent = element.textContent ?? "";
-    if (textContent.trim()) {
-      return snapshotElementName({ innerText: textContent });
+    if (mayReadNameText(element)) {
+      const textContent = element.textContent ?? "";
+      if (textContent.trim()) {
+        return snapshotElementName({ innerText: textContent });
+      }
+      // Generated content and other browser-rendered text have no textContent;
+      // retain the old fallback only when the cheap path cannot provide a name.
+      const rendered = snapshotElementName({ innerText: element.innerText });
+      if (rendered) return rendered;
     }
-    // Generated content and other browser-rendered text have no textContent;
-    // retain the old fallback only when the cheap path cannot provide a name.
-    return snapshotElementName({ innerText: element.innerText });
+    const hostLabel = shadowHostLabel(element);
+    if (hostLabel) {
+      return snapshotElementName({ hostLabel });
+    }
+    return "";
   }
 
   function visibility(element: HTMLElement): "in_viewport" | "offscreen" | null {
@@ -475,6 +565,9 @@ export default defineUnlistedScript(() => {
     if (element instanceof HTMLInputElement && element.type === "hidden") {
       return [];
     }
+    if (isSelectElement(element)) {
+      return ["click", "type"];
+    }
     const actions: Action[] = [];
     const role = boundedText(element.getAttribute("role"), 64).toLowerCase();
     if (
@@ -500,13 +593,14 @@ export default defineUnlistedScript(() => {
     const prioritized: HTMLElement[] = [];
     const ordinary: HTMLElement[] = [];
     const seen = new Set<HTMLElement>();
-    const seenRoots = new Set<Document | ShadowRoot>([document]);
+    const visitedRoots = new Set<Document | ShadowRoot>([document]);
+    const visitedSlots = new Set<Element>();
     const roots: Array<{ root: Document | ShadowRoot; inModal: boolean }> = [
       { root: document, inModal: false },
     ];
-    const maxRoots = 320;
+    const maxShadowRoots = 320;
     const cap = limit + 1;
-    let visitedRoots = 0;
+    let processedRoots = 0;
 
     function pushElement(el: HTMLElement | undefined, highPriority: boolean): void {
       if (!el || seen.has(el)) return;
@@ -519,13 +613,64 @@ export default defineUnlistedScript(() => {
     }
 
     function enqueueShadowRoot(sr: ShadowRoot | null | undefined, inModal: boolean): void {
-      if (!sr || seenRoots.has(sr) || roots.length + visitedRoots >= maxRoots) return;
+      if (!sr || visitedRoots.has(sr) || roots.length + processedRoots >= maxShadowRoots) return;
       if (sr.host?.getAttribute?.("data-dcc-cua-overlay") === "true") return;
-      seenRoots.add(sr);
+      visitedRoots.add(sr);
       if (inModal) {
         roots.unshift({ root: sr, inModal: true });
       } else {
         roots.push({ root: sr, inModal: false });
+      }
+    }
+
+    function inspectSlottedNodes(slot: Element, inModal: boolean): void {
+      if (visitedSlots.has(slot)) return;
+      visitedSlots.add(slot);
+      const assignedFn = (slot as { assignedElements?: (opts?: { flatten?: boolean }) => Element[] })
+        .assignedElements;
+      if (typeof assignedFn !== "function") return;
+      let assigned: Element[];
+      try {
+        assigned = assignedFn.call(slot, { flatten: true });
+      } catch {
+        return;
+      }
+      const slotLimit = Math.min(assigned.length, 200);
+      for (let i = 0; i < slotLimit; i += 1) {
+        const node = assigned[i] as HTMLElement | undefined;
+        if (!node) continue;
+        const nodeInModal = inModal || isFileInput(node) || Boolean(node.closest?.(MODAL_SELECTOR));
+        try {
+          if (typeof node.matches === "function" && node.matches(selectors)) {
+            if (!nodeInModal || prioritized.length < cap) {
+              pushElement(node, nodeInModal);
+            }
+          }
+        } catch {
+          // Ignore synthetic mocks that do not implement complex selector matching.
+        }
+        const shadow = resolveShadowRoot(node);
+        if (shadow) enqueueShadowRoot(shadow, nodeInModal);
+        if (typeof node.querySelectorAll === "function") {
+          const descendants = node.querySelectorAll<HTMLElement>(selectors);
+          const descLimit = Math.min(descendants.length, 100);
+          for (let j = 0; j < descLimit; j += 1) {
+            const desc = descendants[j];
+            if (!desc) continue;
+            const highPriority = nodeInModal || isFileInput(desc);
+            if (highPriority && prioritized.length >= cap) continue;
+            pushElement(desc, highPriority);
+          }
+          const nestedHosts = node.querySelectorAll<HTMLElement>("*");
+          const nestedScan = Math.min(nestedHosts.length, 200);
+          for (let j = 0; j < nestedScan && roots.length + processedRoots < maxShadowRoots; j += 1) {
+            const nested = nestedHosts[j];
+            if (!nested) continue;
+            const nestedShadow = resolveShadowRoot(nested);
+            if (nestedShadow) enqueueShadowRoot(nestedShadow, nodeInModal);
+            if (nested.tagName === "SLOT") inspectSlottedNodes(nested, nodeInModal);
+          }
+        }
       }
     }
 
@@ -538,17 +683,22 @@ export default defineUnlistedScript(() => {
       for (let m = 0; m < modals.length; m += 1) {
         const modal = modals[m];
         if (!modal) continue;
-        enqueueShadowRoot(modal.shadowRoot, true);
-        const modalAll = modal.querySelectorAll<HTMLElement>("*");
-        const modalScanBound = Math.min(modalAll.length, 2_000);
-        for (let i = 0; i < modalScanBound && roots.length + visitedRoots < maxRoots; i += 1) {
-          enqueueShadowRoot(modalAll[i]?.shadowRoot, true);
-        }
-        if (prioritized.length < cap) {
-          const modalMatched = modal.querySelectorAll<HTMLElement>(selectors);
-          const matchBound = Math.min(modalMatched.length, cap - prioritized.length);
-          for (let i = 0; i < matchBound; i += 1) {
-            pushElement(modalMatched[i], true);
+        enqueueShadowRoot(resolveShadowRoot(modal), true);
+        if (typeof modal.querySelectorAll === "function") {
+          const modalAll = modal.querySelectorAll<HTMLElement>("*");
+          const modalScanBound = Math.min(modalAll.length, 2_000);
+          for (let i = 0; i < modalScanBound && roots.length + processedRoots < maxShadowRoots; i += 1) {
+            const descendant = modalAll[i];
+            if (!descendant) continue;
+            enqueueShadowRoot(resolveShadowRoot(descendant), true);
+            if (descendant.tagName === "SLOT") inspectSlottedNodes(descendant, true);
+          }
+          if (prioritized.length < cap) {
+            const modalMatched = modal.querySelectorAll<HTMLElement>(selectors);
+            const matchBound = Math.min(modalMatched.length, cap - prioritized.length);
+            for (let i = 0; i < matchBound; i += 1) {
+              pushElement(modalMatched[i], true);
+            }
           }
         }
       }
@@ -558,12 +708,12 @@ export default defineUnlistedScript(() => {
 
     while (
       roots.length > 0 &&
-      visitedRoots < maxRoots &&
+      processedRoots < maxShadowRoots &&
       (roots[0]!.inModal ? prioritized.length < cap : prioritized.length + ordinary.length < cap)
     ) {
       const next = roots.shift()!;
       const { root, inModal } = next;
-      visitedRoots += 1;
+      processedRoots += 1;
       const matched = root.querySelectorAll<HTMLElement>(selectors);
       for (let i = 0; i < matched.length; i += 1) {
         const el = matched[i];
@@ -578,14 +728,19 @@ export default defineUnlistedScript(() => {
           break;
         }
       }
-      if (visitedRoots < maxRoots) {
+      if (processedRoots < maxShadowRoots) {
         const all = root.querySelectorAll<HTMLElement>("*");
-        const scanBound = Math.min(all.length, 2_500);
-        for (let i = 0; i < scanBound && roots.length + visitedRoots < maxRoots; i += 1) {
+        const hostScanLimit = Math.min(all.length, 2_500);
+        for (let i = 0; i < hostScanLimit && roots.length + processedRoots < maxShadowRoots; i += 1) {
           const host = all[i];
-          if (host?.shadowRoot) {
-            const hostInModal = inModal || Boolean(host.closest?.(MODAL_SELECTOR));
-            enqueueShadowRoot(host.shadowRoot, hostInModal);
+          if (!host) continue;
+          const hostInModal = inModal || Boolean(host.closest?.(MODAL_SELECTOR));
+          const shadow = resolveShadowRoot(host);
+          if (shadow) {
+            enqueueShadowRoot(shadow, hostInModal);
+          }
+          if (host.tagName === "SLOT") {
+            inspectSlottedNodes(host, hostInModal);
           }
         }
       }
@@ -627,7 +782,8 @@ export default defineUnlistedScript(() => {
     // useful coverage while making the work bounded for every snapshot.
     const candidateLimit = Math.min(maxNodes * 4, 1_200);
     const candidates = collectShadowAwareCandidates(selectors, candidateLimit);
-    const refs: Array<Record<string, unknown>> = [];
+    const activeElement = deepActiveElement();
+    const refs: DiffableSnapshotRef[] = [];
     const scannedCandidates = Math.min(candidates.length, candidateLimit);
     for (let index = 0; index < scannedCandidates; index += 1) {
       if (refs.length >= maxNodes) break;
@@ -643,16 +799,30 @@ export default defineUnlistedScript(() => {
       const name = elementName(element);
       const role = elementRole(element);
       state.refs.set(ref, { element, actions, name, role });
+      const sensitive = isSensitiveTextTarget(element);
       const states: Record<string, unknown> = {
         disabled: false,
         focusable: element.tabIndex >= 0,
-        sensitive: isSensitiveTextTarget(element),
+        focused: normalizeStrictBoolean(activeElement !== null && element === activeElement),
+        sensitive,
       };
       if (fileInput) {
         states.file_input = true;
-        states.multiple = Boolean(element.multiple);
+        states.multiple = normalizeStrictBoolean(element.multiple);
         const accept = boundedText(element.accept, 128);
         if (accept) states.accept = accept;
+      }
+      if (isSelectElement(element) && !sensitive) {
+        const allOptions = collectSelectOptions(element);
+        const selectedOpt = allOptions.find((opt) => opt.selected) ?? null;
+        states.selected_option = selectedOpt ? selectedOpt.label : null;
+        states.option_count = allOptions.length;
+        states.options = allOptions.slice(0, 24).map((opt) => ({
+          value: boundedText(opt.value, 64),
+          label: opt.label,
+          selected: opt.selected,
+          ...(opt.disabled ? { disabled: true } : {}),
+        }));
       }
       refs.push({
         ref,
@@ -664,6 +834,11 @@ export default defineUnlistedScript(() => {
         frame: "main",
       });
     }
+    const diff = state.previousSnapshotRefs
+      ? computeSemanticSnapshotDiff(state.previousSnapshotRefs, refs, state.previousSnapshotId)
+      : undefined;
+    state.previousSnapshotId = state.snapshotId;
+    state.previousSnapshotRefs = refs;
     return {
       snapshot_id: state.snapshotId,
       generation: state.generation,
@@ -675,6 +850,7 @@ export default defineUnlistedScript(() => {
         title: boundedText(document.title),
       },
       refs,
+      ...(diff ? { diff } : {}),
     };
   }
 
@@ -864,6 +1040,14 @@ export default defineUnlistedScript(() => {
         code: "trusted_human_required",
       });
     }
+    if (isSelectElement(element)) {
+      if (element.matches(":disabled") || element.getAttribute("aria-readonly") === "true") {
+        throw Object.assign(new Error("select control is not writable"), {
+          code: "unsupported_control",
+        });
+      }
+      return;
+    }
     const native = input || element instanceof HTMLTextAreaElement;
     // Replacing a rich editor's subtree could destroy markup, embedded controls,
     // or unrelated selections. Accept plain editing hosts, including a browser's
@@ -917,6 +1101,59 @@ export default defineUnlistedScript(() => {
     });
     const dispatchType = () => {
       revalidate();
+      if (isSelectElement(element)) {
+        const options = collectSelectOptions(element);
+        const matched = matchSelectOption(options, command.text);
+        if (!matched) {
+          throw Object.assign(new Error("no enabled select option matched the requested text or value"), {
+            code: "option_not_found",
+          });
+        }
+        const selectProto =
+          typeof HTMLSelectElement === "function" ? HTMLSelectElement.prototype : undefined;
+        const selectValue = selectProto
+          ? Object.getOwnPropertyDescriptor(selectProto, "value")
+          : undefined;
+        if (selectValue?.set) {
+          selectValue.set.call(element, matched.value);
+        } else {
+          element.value = matched.value;
+        }
+        if ("selectedIndex" in element) {
+          try {
+            element.selectedIndex = matched.index;
+          } catch {
+            // Read-only selectedIndex in synthetic fixtures.
+          }
+        }
+        const rawOptions = element.options as unknown as ArrayLike<{ selected?: boolean }> | undefined;
+        if (rawOptions && typeof rawOptions.length === "number") {
+          for (let i = 0; i < rawOptions.length; i += 1) {
+            if (rawOptions[i]) rawOptions[i]!.selected = i === matched.index;
+          }
+        }
+        element.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        let fieldReadback: "matched" | "mismatched" | "unavailable" = "unavailable";
+        try {
+          revalidateAfterEdit();
+          element.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+          revalidateAfterEdit();
+          const current = selectValue?.get ? selectValue.get.call(element) : element.value;
+          if (typeof current === "string") {
+            fieldReadback = current === matched.value ? "matched" : "mismatched";
+          }
+        } catch {
+          // Selection event was delivered.
+        }
+        return {
+          action_attempted: true,
+          dom_event_dispatched: true,
+          physical_input_sent: false,
+          effect: "unverified",
+          field_readback: fieldReadback,
+          fresh_observation_required: true,
+        };
+      }
       const native = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement;
       const value = native ? Object.getOwnPropertyDescriptor(
         element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,
@@ -1174,6 +1411,8 @@ export default defineUnlistedScript(() => {
       state.documentUrl = location.href;
       state.refs.clear();
       state.snapshotId = null;
+      state.previousSnapshotId = null;
+      state.previousSnapshotRefs = null;
       state.stagedUpload = null;
       humanPaused = false;
       swarmOverlay.setIslandState({
@@ -1209,6 +1448,8 @@ export default defineUnlistedScript(() => {
       state.documentId = null;
       state.documentUrl = null;
       state.snapshotId = null;
+      state.previousSnapshotId = null;
+      state.previousSnapshotRefs = null;
       state.stagedUpload = null;
       state.refs.clear();
       humanPaused = false;
@@ -1221,7 +1462,15 @@ export default defineUnlistedScript(() => {
     return replaceText(command);
   }
 
-  browser.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
+  browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
+    if (
+      isObject(sender) &&
+      typeof sender.id === "string" &&
+      typeof browser.runtime?.id === "string" &&
+      sender.id !== browser.runtime.id
+    ) {
+      return false;
+    }
     if (isObject(message) && message.type === "dcc_cua_ux_prefs_update") {
       applyUxPrefs(parseUxPrefs(message.prefs));
       sendResponse({ ok: true });
@@ -1242,6 +1491,8 @@ export default defineUnlistedScript(() => {
       state.sessionNonce = null;
       state.refs.clear();
       state.snapshotId = null;
+      state.previousSnapshotId = null;
+      state.previousSnapshotRefs = null;
       swarmOverlay.setIslandState({ paired: false, paused: false, progress: null, statusText: "" });
       swarmOverlay.clear();
       sendResponse({ ok: true });

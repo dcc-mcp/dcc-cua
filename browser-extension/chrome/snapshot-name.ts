@@ -6,6 +6,7 @@ export type SnapshotNameSources = {
   title?: unknown;
   placeholder?: unknown;
   innerText?: unknown;
+  hostLabel?: unknown;
 };
 
 function boundedText(value: unknown): string {
@@ -26,6 +27,7 @@ export function snapshotElementName(sources: SnapshotNameSources): string {
       sources.alt ||
       sources.title ||
       sources.placeholder ||
-      sources.innerText,
+      sources.innerText ||
+      sources.hostLabel,
   );
 }

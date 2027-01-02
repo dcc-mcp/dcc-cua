@@ -35,7 +35,9 @@ test("visibility prefers native checkVisibility before getComputedStyle fallback
   assert.ok(computedStyleCall > checkVisCall);
 });
 
-test("shadow DOM traversal is strictly bounded", () => {
-  assert.match(bridgeSource, /const maxShadowRoots = 64;/);
-  assert.match(bridgeSource, /const hostScanLimit = Math\.min\(all\.length, 400\);/);
+test("shadow DOM traversal is strictly bounded and cycle-safe", () => {
+  assert.match(bridgeSource, /const maxShadowRoots = 320;/);
+  assert.match(bridgeSource, /const hostScanLimit = Math\.min\(all\.length, 2_500\);/);
+  assert.match(bridgeSource, /const visitedRoots = new Set<Document \| ShadowRoot>\(\[document\]\);/);
+  assert.match(bridgeSource, /const visitedSlots = new Set<Element>\(\);/);
 });

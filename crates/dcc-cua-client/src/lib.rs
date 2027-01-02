@@ -1456,15 +1456,18 @@ async fn connect_endpoint_for_process(
         let stream = tokio::net::UnixStream::connect(endpoint)
             .await
             .map_err(HostClientError::Connect)?;
-        if let Some(expected) = expected_process_id {
-            let peer = stream.peer_cred()?;
-            if peer.uid() != dcc_cua_protocol::effective_user_id()
-                || peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(expected)
-            {
-                return Err(HostClientError::Protocol(
-                    "provider endpoint peer process mismatch".into(),
-                ));
-            }
+        let peer = stream.peer_cred()?;
+        if peer.uid() != dcc_cua_protocol::effective_user_id() {
+            return Err(HostClientError::Protocol(
+                "unix-socket server owner does not match the current user".into(),
+            ));
+        }
+        if let Some(expected) = expected_process_id
+            && peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(expected)
+        {
+            return Err(HostClientError::Protocol(
+                "provider endpoint peer process mismatch".into(),
+            ));
         }
         Ok(Box::new(stream))
     }
